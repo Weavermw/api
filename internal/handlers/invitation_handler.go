@@ -1,11 +1,13 @@
 package handlers
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/konzani/buildflow/internal/audit"
 	"github.com/konzani/buildflow/internal/db"
 	"github.com/konzani/buildflow/internal/httpx"
+	"github.com/konzani/buildflow/internal/mail"
 	"github.com/konzani/buildflow/internal/rbac"
 )
 
@@ -209,6 +212,22 @@ func (h *InvitationHandler) InviteUser(w http.ResponseWriter, r *http.Request) {
 		"email":     email,
 		"role_code": role.Code,
 	})
+
+	// Mail the acceptance link. The invitee joins the inviter's company with
+	// the role the inviter selected (never more than the inviter holds).
+	companyName, inviterName := "", ""
+	if c, err := h.q.GetCompanyByID(ctx, scope.CompanyID); err == nil {
+		companyName = c.Name
+	}
+	if u, err := h.q.GetUserByID(ctx, scope.UserID); err == nil {
+		inviterName = strings.TrimSpace(u.FirstName + " " + u.LastName)
+	}
+	acceptBase := strings.TrimRight(os.Getenv("PUBLIC_WEB_URL"), "/")
+	if acceptBase == "" {
+		acceptBase = "http://localhost:5173"
+	}
+	acceptURL := acceptBase + "/accept-invitation?token=" + token
+	go sendInvitationEmail(context.Background(), h.mailer, email, strings.TrimSpace(req.FirstName), companyName, inviterName, role.Name, acceptURL, int(invitationTTL.Hours()/24))
 
 	body := map[string]interface{}{
 		"public_id":  invitationIDStr,
@@ -620,4 +639,18 @@ func validInvitationStatus(status string) bool {
 		return true
 	}
 	return false
+}
+
+// sendInvitationEmail mails the acceptance link. It runs in its own
+// goroutine; failures are logged but never block the invite.
+func sendInvitationEmail(ctx context.Context, m *mail.Mailer, to, firstName, companyName, inviterName, roleName, acceptURL string, expiresDays int) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	subject, textBody, htmlBody := mail.InviteEmail(firstName, companyName, inviterName, roleName, acceptURL, expiresDays)
+	if err := m.SendHTML(to, subject, textBody, htmlBody); err != nil {
+		slog.ErrorContext(ctx, "invitation email failed", "error", err, "to", to)
+		return
+	}
+	slog.InfoContext(ctx, "invitation email sent", "to", to, "company", companyName)
 }

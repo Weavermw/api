@@ -112,6 +112,29 @@ func (q *Queries) AddReceiptAllocation(ctx context.Context, arg AddReceiptAlloca
 	)
 }
 
+const approvePaymentBatch = `-- name: ApprovePaymentBatch :execresult
+UPDATE finance_payment_batches
+SET status = 'approved', approved_by_user_id = ?
+WHERE company_id = ? AND id = ? AND status = 'draft'
+  AND prepared_by_user_id <> ?
+`
+
+type ApprovePaymentBatchParams struct {
+	ApprovedByUserID sql.NullInt64 `json:"approved_by_user_id"`
+	CompanyID        uint64        `json:"company_id"`
+	ID               uint64        `json:"id"`
+	PreparedByUserID uint64        `json:"prepared_by_user_id"`
+}
+
+func (q *Queries) ApprovePaymentBatch(ctx context.Context, arg ApprovePaymentBatchParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, approvePaymentBatch,
+		arg.ApprovedByUserID,
+		arg.CompanyID,
+		arg.ID,
+		arg.PreparedByUserID,
+	)
+}
+
 const countJournalEntries = `-- name: CountJournalEntries :one
 SELECT COUNT(*) FROM journal_entries je
 WHERE je.company_id = ?
@@ -721,6 +744,37 @@ func (q *Queries) GetAccountByPublicID(ctx context.Context, arg GetAccountByPubl
 	return i, err
 }
 
+const getBankAccountByID = `-- name: GetBankAccountByID :one
+SELECT id, public_id, company_id, account_kind, name, bank_name, account_number_enc, account_last4, currency, gl_account_id, opening_balance, status, created_at, updated_at FROM bank_accounts WHERE company_id = ? AND id = ?
+`
+
+type GetBankAccountByIDParams struct {
+	CompanyID uint64 `json:"company_id"`
+	ID        uint64 `json:"id"`
+}
+
+func (q *Queries) GetBankAccountByID(ctx context.Context, arg GetBankAccountByIDParams) (BankAccount, error) {
+	row := q.db.QueryRowContext(ctx, getBankAccountByID, arg.CompanyID, arg.ID)
+	var i BankAccount
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CompanyID,
+		&i.AccountKind,
+		&i.Name,
+		&i.BankName,
+		&i.AccountNumberEnc,
+		&i.AccountLast4,
+		&i.Currency,
+		&i.GlAccountID,
+		&i.OpeningBalance,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getBankAccountByPublicID = `-- name: GetBankAccountByPublicID :one
 SELECT id, public_id, company_id, account_kind, name, bank_name, account_number_enc, account_last4, currency, gl_account_id, opening_balance, status, created_at, updated_at FROM bank_accounts WHERE company_id = ? AND public_id = ?
 `
@@ -1004,7 +1058,7 @@ func (q *Queries) GetPeriodForDate(ctx context.Context, arg GetPeriodForDatePara
 }
 
 const getPostingEvent = `-- name: GetPostingEvent :one
-SELECT id, company_id, event_type, source_type, source_id, payload, status, journal_entry_id, error, attempts, created_at, processed_at FROM posting_events WHERE company_id = ? AND event_type = ? AND source_type = ? AND source_id = ?
+SELECT id, company_id, event_type, source_type, source_id, payload, journal_entry_id, error, attempts, created_at, processed_at, status FROM posting_events WHERE company_id = ? AND event_type = ? AND source_type = ? AND source_id = ?
 `
 
 type GetPostingEventParams struct {
@@ -1029,12 +1083,12 @@ func (q *Queries) GetPostingEvent(ctx context.Context, arg GetPostingEventParams
 		&i.SourceType,
 		&i.SourceID,
 		&i.Payload,
-		&i.Status,
 		&i.JournalEntryID,
 		&i.Error,
 		&i.Attempts,
 		&i.CreatedAt,
 		&i.ProcessedAt,
+		&i.Status,
 	)
 	return i, err
 }
@@ -1127,6 +1181,20 @@ func (q *Queries) InsertPostingEvent(ctx context.Context, arg InsertPostingEvent
 		arg.SourceID,
 		arg.Payload,
 	)
+}
+
+const issueClientInvoice = `-- name: IssueClientInvoice :execresult
+UPDATE client_invoices SET status = 'issued'
+WHERE company_id = ? AND id = ? AND status = 'draft'
+`
+
+type IssueClientInvoiceParams struct {
+	CompanyID uint64 `json:"company_id"`
+	ID        uint64 `json:"id"`
+}
+
+func (q *Queries) IssueClientInvoice(ctx context.Context, arg IssueClientInvoiceParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, issueClientInvoice, arg.CompanyID, arg.ID)
 }
 
 const listAccountingPeriods = `-- name: ListAccountingPeriods :many
@@ -2117,7 +2185,7 @@ func (q *Queries) ListPaymentsInBatch(ctx context.Context, arg ListPaymentsInBat
 }
 
 const listPendingPostingEvents = `-- name: ListPendingPostingEvents :many
-SELECT id, company_id, event_type, source_type, source_id, payload, status, journal_entry_id, error, attempts, created_at, processed_at FROM posting_events WHERE status = 'pending' ORDER BY id LIMIT ?
+SELECT id, company_id, event_type, source_type, source_id, payload, journal_entry_id, error, attempts, created_at, processed_at, status FROM posting_events WHERE status = 'pending' ORDER BY id LIMIT ?
 `
 
 func (q *Queries) ListPendingPostingEvents(ctx context.Context, limit int32) ([]PostingEvent, error) {
@@ -2136,12 +2204,12 @@ func (q *Queries) ListPendingPostingEvents(ctx context.Context, limit int32) ([]
 			&i.SourceType,
 			&i.SourceID,
 			&i.Payload,
-			&i.Status,
 			&i.JournalEntryID,
 			&i.Error,
 			&i.Attempts,
 			&i.CreatedAt,
 			&i.ProcessedAt,
+			&i.Status,
 		); err != nil {
 			return nil, err
 		}
@@ -2189,6 +2257,93 @@ func (q *Queries) ListPostingRules(ctx context.Context, arg ListPostingRulesPara
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunnablePostingEvents = `-- name: ListRunnablePostingEvents :many
+SELECT pe.id, pe.company_id, pe.event_type, pe.source_type, pe.source_id, pe.payload, pe.journal_entry_id, pe.error, pe.attempts, pe.created_at, pe.processed_at, pe.status
+FROM posting_events pe
+WHERE pe.status = 'pending'
+  AND EXISTS (
+    SELECT 1 FROM posting_rules pr
+    WHERE pr.company_id = pe.company_id
+      AND pr.event_type = pe.event_type
+      AND pr.is_active = 1
+  )
+ORDER BY pe.id
+LIMIT ?
+FOR UPDATE SKIP LOCKED
+`
+
+func (q *Queries) ListRunnablePostingEvents(ctx context.Context, limit int32) ([]PostingEvent, error) {
+	rows, err := q.db.QueryContext(ctx, listRunnablePostingEvents, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PostingEvent{}
+	for rows.Next() {
+		var i PostingEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyID,
+			&i.EventType,
+			&i.SourceType,
+			&i.SourceID,
+			&i.Payload,
+			&i.JournalEntryID,
+			&i.Error,
+			&i.Attempts,
+			&i.CreatedAt,
+			&i.ProcessedAt,
+			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStockLedgerCostsBySource = `-- name: ListStockLedgerCostsBySource :many
+SELECT total_cost
+FROM stock_ledger
+WHERE company_id = ? AND source_type = ? AND source_id = ?
+ORDER BY id
+`
+
+type ListStockLedgerCostsBySourceParams struct {
+	CompanyID  uint64 `json:"company_id"`
+	SourceType string `json:"source_type"`
+	SourceID   uint64 `json:"source_id"`
+}
+
+func (q *Queries) ListStockLedgerCostsBySource(ctx context.Context, arg ListStockLedgerCostsBySourceParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listStockLedgerCostsBySource, arg.CompanyID, arg.SourceType, arg.SourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var total_cost string
+		if err := rows.Scan(&total_cost); err != nil {
+			return nil, err
+		}
+		items = append(items, total_cost)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -2495,6 +2650,45 @@ func (q *Queries) NextPaymentBatchSeq(ctx context.Context, arg NextPaymentBatchS
 	var next_no int32
 	err := row.Scan(&next_no)
 	return next_no, err
+}
+
+const releaseApprovedPaymentBatch = `-- name: ReleaseApprovedPaymentBatch :execresult
+UPDATE finance_payment_batches
+SET status = 'released', released_by_user_id = ?, released_at = ?, confirmed_at = NULL
+WHERE company_id = ? AND id = ? AND status = 'approved'
+  AND approved_by_user_id IS NOT NULL
+`
+
+type ReleaseApprovedPaymentBatchParams struct {
+	ReleasedByUserID sql.NullInt64 `json:"released_by_user_id"`
+	ReleasedAt       sql.NullTime  `json:"released_at"`
+	CompanyID        uint64        `json:"company_id"`
+	ID               uint64        `json:"id"`
+}
+
+func (q *Queries) ReleaseApprovedPaymentBatch(ctx context.Context, arg ReleaseApprovedPaymentBatchParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, releaseApprovedPaymentBatch,
+		arg.ReleasedByUserID,
+		arg.ReleasedAt,
+		arg.CompanyID,
+		arg.ID,
+	)
+}
+
+const retryFailedPostingEventsForRule = `-- name: RetryFailedPostingEventsForRule :exec
+UPDATE posting_events
+SET status = 'pending', journal_entry_id = NULL, error = NULL, processed_at = NULL
+WHERE company_id = ? AND event_type = ? AND status = 'failed'
+`
+
+type RetryFailedPostingEventsForRuleParams struct {
+	CompanyID uint64 `json:"company_id"`
+	EventType string `json:"event_type"`
+}
+
+func (q *Queries) RetryFailedPostingEventsForRule(ctx context.Context, arg RetryFailedPostingEventsForRuleParams) error {
+	_, err := q.db.ExecContext(ctx, retryFailedPostingEventsForRule, arg.CompanyID, arg.EventType)
+	return err
 }
 
 const setClientInvoiceStatus = `-- name: SetClientInvoiceStatus :exec

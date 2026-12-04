@@ -127,6 +127,10 @@ const (
 	SiteMilestonesManage  = "sites.milestones.manage"
 	SiteRequestsApprove   = "sites.requests.approve"
 	SitesStaffManage      = "sites.staff.manage"
+	SitesAttendanceView   = "sites.attendance.view"
+	SitesAttendanceManage = "sites.attendance.manage"
+	SitesAttendanceSelf   = "sites.attendance.self"
+	SitesStoreManage      = "sites.store.manage"
 
 	// Phase 6: inventory, equipment and tools (phase-6-7 doc section 4.7).
 	InventoryView            = "inventory.view"

@@ -29,9 +29,11 @@ type Querier interface {
 	AddRfqSupplier(ctx context.Context, arg AddRfqSupplierParams) (sql.Result, error)
 	AddStockIssueLine(ctx context.Context, arg AddStockIssueLineParams) (sql.Result, error)
 	AddStockReturnLine(ctx context.Context, arg AddStockReturnLineParams) (sql.Result, error)
+	ApplyBoqRevisionScheduleImpact(ctx context.Context, arg ApplyBoqRevisionScheduleImpactParams) (sql.Result, error)
 	// The guard is what makes a double-approve impossible to race: the row is only
 	// written if it is still pending when this runs.
 	ApprovePaySetup(ctx context.Context, arg ApprovePaySetupParams) error
+	ApprovePaymentBatch(ctx context.Context, arg ApprovePaymentBatchParams) (sql.Result, error)
 	ApprovePayrollRun(ctx context.Context, arg ApprovePayrollRunParams) (sql.Result, error)
 	ApproveSupplierInvoice(ctx context.Context, arg ApproveSupplierInvoiceParams) error
 	// Manual lifecycle verbs, all guarded by their expected source status so two
@@ -62,6 +64,7 @@ type Querier interface {
 	CancelPendingApprovals(ctx context.Context, arg CancelPendingApprovalsParams) error
 	CancelPurchaseOrder(ctx context.Context, arg CancelPurchaseOrderParams) error
 	CancelSubscription(ctx context.Context, id uint64) error
+	CancelSubscriptionPayment(ctx context.Context, id uint64) (sql.Result, error)
 	CancelTender(ctx context.Context, arg CancelTenderParams) error
 	// Making one fund the default un-makes every other one. There is no unique index
 	// on (company_id, is_default) - a company may have no default at all - so the rule
@@ -106,6 +109,8 @@ type Querier interface {
 	CountCompanyInvitations(ctx context.Context, arg CountCompanyInvitationsParams) (int64, error)
 	CountCompanyMembers(ctx context.Context, arg CountCompanyMembersParams) (int64, error)
 	CountCompanyRoles(ctx context.Context, arg CountCompanyRolesParams) (int64, error)
+	// Subscription invoices --------------------------------------------------------
+	CountCompanySubscriptionInvoices(ctx context.Context, companyID uint64) (int64, error)
 	CountCompanyTags(ctx context.Context, companyID uint64) (int64, error)
 	CountContracts(ctx context.Context, arg CountContractsParams) (int64, error)
 	// Contract numbers are unique per company through an index; this is the pre-check
@@ -201,6 +206,7 @@ type Querier interface {
 	CountPendingCompanies(ctx context.Context) (int64, error)
 	// The queue behind the approval badge on the HR home screen.
 	CountPendingPaySetups(ctx context.Context, companyID uint64) (int64, error)
+	CountPendingSubscriptionPayments(ctx context.Context, companyID uint64) (int64, error)
 	CountPensionFunds(ctx context.Context, arg CountPensionFundsParams) (int64, error)
 	// A pension fund is pointed at by a remittance schedule and by every pay setup that
 	// deduces to it, so two rows whose names differ only in case or spacing are one fund
@@ -229,6 +235,7 @@ type Querier interface {
 	CountStockIssues(ctx context.Context, arg CountStockIssuesParams) (int64, error)
 	CountStockLedger(ctx context.Context, arg CountStockLedgerParams) (int64, error)
 	CountStockReturns(ctx context.Context, arg CountStockReturnsParams) (int64, error)
+	CountSubscriptionInvoices(ctx context.Context, companyID uint64) (int64, error)
 	CountSubscriptionPayments(ctx context.Context, companyID uint64) (int64, error)
 	CountSupplierEvaluations(ctx context.Context, arg CountSupplierEvaluationsParams) (int64, error)
 	CountSupplierInvoiceExceptions(ctx context.Context, arg CountSupplierInvoiceExceptionsParams) (int64, error)
@@ -324,6 +331,7 @@ type Querier interface {
 	// payment move the header status. Payslips are the run items plus their lines.
 	CreatePayrollRun(ctx context.Context, arg CreatePayrollRunParams) (sql.Result, error)
 	CreatePlan(ctx context.Context, arg CreatePlanParams) (sql.Result, error)
+	CreatePlanPricingVersion(ctx context.Context, arg CreatePlanPricingVersionParams) error
 	CreateProcurementPolicyRule(ctx context.Context, arg CreateProcurementPolicyRuleParams) (sql.Result, error)
 	CreateProject(ctx context.Context, arg CreateProjectParams) (sql.Result, error)
 	CreateProjectPhase(ctx context.Context, arg CreateProjectPhaseParams) (sql.Result, error)
@@ -356,6 +364,7 @@ type Querier interface {
 	CreateStore(ctx context.Context, arg CreateStoreParams) (sql.Result, error)
 	CreateStoreLocation(ctx context.Context, arg CreateStoreLocationParams) (sql.Result, error)
 	CreateSubscription(ctx context.Context, arg CreateSubscriptionParams) (sql.Result, error)
+	CreateSubscriptionInvoice(ctx context.Context, arg CreateSubscriptionInvoiceParams) (sql.Result, error)
 	// Subscription payments -------------------------------------------------------
 	CreateSubscriptionPayment(ctx context.Context, arg CreateSubscriptionPaymentParams) (sql.Result, error)
 	CreateSupplier(ctx context.Context, arg CreateSupplierParams) (sql.Result, error)
@@ -504,6 +513,7 @@ type Querier interface {
 	GetApprovalStep(ctx context.Context, arg GetApprovalStepParams) (ApprovalRequestStep, error)
 	GetAuthTokenByHash(ctx context.Context, arg GetAuthTokenByHashParams) (AuthToken, error)
 	GetAuthorityLimitByPublicID(ctx context.Context, arg GetAuthorityLimitByPublicIDParams) (AuthorityLimit, error)
+	GetBankAccountByID(ctx context.Context, arg GetBankAccountByIDParams) (BankAccount, error)
 	GetBankAccountByPublicID(ctx context.Context, arg GetBankAccountByPublicIDParams) (BankAccount, error)
 	GetBatchByID(ctx context.Context, arg GetBatchByIDParams) (Batch, error)
 	GetBoq(ctx context.Context, arg GetBoqParams) (Boq, error)
@@ -702,6 +712,7 @@ type Querier interface {
 	GetPermissionByID(ctx context.Context, id uint64) (Permission, error)
 	// Plans and subscriptions ----------------------------------------------------
 	GetPlanByCode(ctx context.Context, code string) (Plan, error)
+	GetPlanByCodeForUpdate(ctx context.Context, code string) (Plan, error)
 	GetPlanByID(ctx context.Context, id uint64) (Plan, error)
 	GetPlanIDByCode(ctx context.Context, code string) (uint64, error)
 	// Platform settings (admin console) -------------------------------------------
@@ -778,6 +789,8 @@ type Querier interface {
 	// The plan limits travel with the subscription so the desktop app can state them
 	// and the API can enforce them on upload without a second lookup (doc 10).
 	GetSubscriptionByCompany(ctx context.Context, companyID uint64) (GetSubscriptionByCompanyRow, error)
+	GetSubscriptionInvoiceByPayment(ctx context.Context, subscriptionPaymentID uint64) (SubscriptionInvoice, error)
+	GetSubscriptionInvoiceByPublicID(ctx context.Context, arg GetSubscriptionInvoiceByPublicIDParams) (SubscriptionInvoice, error)
 	GetSubscriptionPayment(ctx context.Context, publicID []byte) (SubscriptionPayment, error)
 	GetSubscriptionPaymentByGatewayRef(ctx context.Context, gatewayRef sql.NullString) (SubscriptionPayment, error)
 	GetSubscriptionPaymentByID(ctx context.Context, id uint64) (SubscriptionPayment, error)
@@ -884,6 +897,7 @@ type Querier interface {
 	InsertSupplierInvoiceLine(ctx context.Context, arg InsertSupplierInvoiceLineParams) (sql.Result, error)
 	// Invoices whose match is in variance, with the offending line figures (doc 15).
 	InvoiceExceptionsReport(ctx context.Context, arg InvoiceExceptionsReportParams) ([]InvoiceExceptionsReportRow, error)
+	IssueClientInvoice(ctx context.Context, arg IssueClientInvoiceParams) (sql.Result, error)
 	IssuePurchaseOrder(ctx context.Context, arg IssuePurchaseOrderParams) error
 	IssueRfq(ctx context.Context, arg IssueRfqParams) error
 	LinkSupplierCategory(ctx context.Context, arg LinkSupplierCategoryParams) error
@@ -1137,6 +1151,7 @@ type Querier interface {
 	ListPermissionCodesByPublicID(ctx context.Context, arg ListPermissionCodesByPublicIDParams) ([]string, error)
 	ListPermissionModules(ctx context.Context) ([]ListPermissionModulesRow, error)
 	ListPermissionsByCodes(ctx context.Context, codes []string) ([]ListPermissionsByCodesRow, error)
+	ListPlanPricingVersions(ctx context.Context, code string) ([]ListPlanPricingVersionsRow, error)
 	ListPlans(ctx context.Context, arg ListPlansParams) ([]Plan, error)
 	ListPositions(ctx context.Context, arg ListPositionsParams) ([]ListPositionsRow, error)
 	ListPostingRules(ctx context.Context, arg ListPostingRulesParams) ([]PostingRule, error)
@@ -1168,6 +1183,7 @@ type Querier interface {
 	// Role permissions -----------------------------------------------------------
 	ListRolePermissionCodes(ctx context.Context, roleID uint64) ([]string, error)
 	ListRolePermissions(ctx context.Context, roleID uint64) ([]ListRolePermissionsRow, error)
+	ListRunnablePostingEvents(ctx context.Context, limit int32) ([]PostingEvent, error)
 	// Site attendance: employee-to-site assignments and the daily clock register.
 	// Rows land in attendance_records (the Phase 3 payroll table) with
 	// source='register'; the employee/site joins only decorate the read side.
@@ -1200,6 +1216,7 @@ type Querier interface {
 	// Stock issues --------------------------------------------------------------
 	ListStockIssues(ctx context.Context, arg ListStockIssuesParams) ([]ListStockIssuesRow, error)
 	ListStockLedger(ctx context.Context, arg ListStockLedgerParams) ([]ListStockLedgerRow, error)
+	ListStockLedgerCostsBySource(ctx context.Context, arg ListStockLedgerCostsBySourceParams) ([]string, error)
 	ListStockLedgerForProject(ctx context.Context, arg ListStockLedgerForProjectParams) ([]ListStockLedgerForProjectRow, error)
 	ListStockReturnLines(ctx context.Context, arg ListStockReturnLinesParams) ([]ListStockReturnLinesRow, error)
 	// Stock returns -------------------------------------------------------------
@@ -1209,6 +1226,7 @@ type Querier interface {
 	// returns. The ledger is append-only; balances move in the same transaction.
 	// Stores -------------------------------------------------------------------
 	ListStores(ctx context.Context, arg ListStoresParams) ([]ListStoresRow, error)
+	ListSubscriptionInvoices(ctx context.Context, arg ListSubscriptionInvoicesParams) ([]SubscriptionInvoice, error)
 	ListSubscriptionPayments(ctx context.Context, arg ListSubscriptionPaymentsParams) ([]ListSubscriptionPaymentsRow, error)
 	ListSupplierCategories(ctx context.Context, companyID uint64) ([]SupplierCategory, error)
 	ListSupplierCategoryLinks(ctx context.Context, arg ListSupplierCategoryLinksParams) ([]uint64, error)
@@ -1253,6 +1271,7 @@ type Querier interface {
 	// the line instead of both passing (rule 22.6).
 	LockBudgetLine(ctx context.Context, arg LockBudgetLineParams) (LockBudgetLineRow, error)
 	LockGoodsReceiptForUpdate(ctx context.Context, arg LockGoodsReceiptForUpdateParams) (GoodsReceipt, error)
+	LockPayrollRunForUpdate(ctx context.Context, arg LockPayrollRunForUpdateParams) (LockPayrollRunForUpdateRow, error)
 	LockPurchaseOrderForUpdate(ctx context.Context, arg LockPurchaseOrderForUpdateParams) (PurchaseOrder, error)
 	LockPurchaseOrderLine(ctx context.Context, arg LockPurchaseOrderLineParams) (PurchaseOrderLine, error)
 	LockPurchaseRequisitionForUpdate(ctx context.Context, arg LockPurchaseRequisitionForUpdateParams) (PurchaseRequisition, error)
@@ -1315,6 +1334,7 @@ type Querier interface {
 	// Reopening it. The guard is the current status, so a second cancel cannot reopen the
 	// same row twice.
 	ReinstatePaySetup(ctx context.Context, arg ReinstatePaySetupParams) error
+	ReleaseApprovedPaymentBatch(ctx context.Context, arg ReleaseApprovedPaymentBatchParams) (sql.Result, error)
 	RemoveCompanyMember(ctx context.Context, arg RemoveCompanyMemberParams) error
 	RemoveDocumentTag(ctx context.Context, arg RemoveDocumentTagParams) error
 	RemoveProjectMember(ctx context.Context, arg RemoveProjectMemberParams) error
@@ -1323,6 +1343,7 @@ type Querier interface {
 	ResetSiteRequestAfterApprovalCancel(ctx context.Context, arg ResetSiteRequestAfterApprovalCancelParams) error
 	ResetTenderToDraft(ctx context.Context, arg ResetTenderToDraftParams) error
 	ResourcingPurchaseOrder(ctx context.Context, arg ResourcingPurchaseOrderParams) error
+	RetryFailedPostingEventsForRule(ctx context.Context, arg RetryFailedPostingEventsForRuleParams) error
 	ReturnSiteReportForChanges(ctx context.Context, arg ReturnSiteReportForChangesParams) error
 	ReturnSiteRequestForChanges(ctx context.Context, arg ReturnSiteRequestForChangesParams) error
 	RevokeAllUserSessions(ctx context.Context, userID uint64) error
@@ -1335,6 +1356,7 @@ type Querier interface {
 	SendSiteRequestToProcurement(ctx context.Context, arg SendSiteRequestToProcurementParams) (sql.Result, error)
 	SetBoqCurrentRevision(ctx context.Context, arg SetBoqCurrentRevisionParams) error
 	SetBoqRevisionApprovalRequest(ctx context.Context, arg SetBoqRevisionApprovalRequestParams) error
+	SetBoqRevisionCostImpact(ctx context.Context, arg SetBoqRevisionCostImpactParams) error
 	SetBoqRevisionOutcome(ctx context.Context, arg SetBoqRevisionOutcomeParams) error
 	SetBoqSectionPath(ctx context.Context, arg SetBoqSectionPathParams) error
 	SetBoqSectionSubtotal(ctx context.Context, arg SetBoqSectionSubtotalParams) error
@@ -1351,7 +1373,7 @@ type Querier interface {
 	SetMaterialRequestOutcome(ctx context.Context, arg SetMaterialRequestOutcomeParams) error
 	SetMaterialRequestStatus(ctx context.Context, arg SetMaterialRequestStatusParams) error
 	SetPaymentBatchStatus(ctx context.Context, arg SetPaymentBatchStatusParams) error
-	SetPayrollRunCalculated(ctx context.Context, arg SetPayrollRunCalculatedParams) error
+	SetPayrollRunCalculated(ctx context.Context, arg SetPayrollRunCalculatedParams) (sql.Result, error)
 	SetPeriodStatus(ctx context.Context, arg SetPeriodStatusParams) error
 	SetPostingEventStatus(ctx context.Context, arg SetPostingEventStatusParams) error
 	SetPurchaseOrderApprovalRequest(ctx context.Context, arg SetPurchaseOrderApprovalRequestParams) error
@@ -1369,6 +1391,7 @@ type Querier interface {
 	SetRfqStatus(ctx context.Context, arg SetRfqStatusParams) error
 	SetSiteReportApproval(ctx context.Context, arg SetSiteReportApprovalParams) error
 	SetSiteRequestApproval(ctx context.Context, arg SetSiteRequestApprovalParams) error
+	SetSubscriptionCredit(ctx context.Context, arg SetSubscriptionCreditParams) error
 	SetSubscriptionPaymentGateway(ctx context.Context, arg SetSubscriptionPaymentGatewayParams) error
 	SetSupplierInvoiceApprovalRequest(ctx context.Context, arg SetSupplierInvoiceApprovalRequestParams) error
 	SetSupplierInvoiceLineMatch(ctx context.Context, arg SetSupplierInvoiceLineMatchParams) error
@@ -1387,6 +1410,7 @@ type Querier interface {
 	// own folder path until someone files them elsewhere.
 	SoftDeleteFolder(ctx context.Context, arg SoftDeleteFolderParams) error
 	SoftDeleteProject(ctx context.Context, arg SoftDeleteProjectParams) error
+	SubmitSubscriptionPaymentDetails(ctx context.Context, arg SubmitSubscriptionPaymentDetailsParams) (sql.Result, error)
 	SumAcceptedGoodsReceiptForPoLine(ctx context.Context, arg SumAcceptedGoodsReceiptForPoLineParams) (interface{}, error)
 	SumBoqItemAmounts(ctx context.Context, arg SumBoqItemAmountsParams) (interface{}, error)
 	SumBoqSectionAmounts(ctx context.Context, arg SumBoqSectionAmountsParams) (interface{}, error)
@@ -1465,6 +1489,7 @@ type Querier interface {
 	// standing amount for next month is a new row and changing this month's entry before
 	// anything is calculated is an update of it.
 	UpdateEmployeePayComponent(ctx context.Context, arg UpdateEmployeePayComponentParams) error
+	UpdateEmployeeSiteAssignmentRole(ctx context.Context, arg UpdateEmployeeSiteAssignmentRoleParams) error
 	UpdateHRSettings(ctx context.Context, arg UpdateHRSettingsParams) error
 	UpdateJournalEntryTotals(ctx context.Context, arg UpdateJournalEntryTotalsParams) error
 	UpdateLeaveType(ctx context.Context, arg UpdateLeaveTypeParams) error

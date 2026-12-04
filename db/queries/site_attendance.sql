@@ -41,8 +41,8 @@ WHERE company_id = sqlc.arg('company_id') AND public_id = sqlc.arg('public_id');
 
 -- name: CreateEmployeeSiteAssignment :execresult
 INSERT INTO employee_site_assignments (
-  public_id, company_id, employee_id, project_id, site_id, assigned_by_user_id
-) VALUES (?, ?, ?, ?, ?, ?);
+  public_id, company_id, employee_id, project_id, site_id, role_on_site, assigned_by_user_id
+) VALUES (?, ?, ?, ?, ?, ?, ?);
 
 -- name: DeleteEmployeeSiteAssignment :exec
 DELETE FROM employee_site_assignments
@@ -130,3 +130,8 @@ WHERE ar.company_id = sqlc.arg('company_id')
   AND (sqlc.narg('project_id') IS NULL OR ar.project_id = sqlc.narg('project_id'))
   AND (sqlc.narg('site_id') IS NULL OR ar.site_id = sqlc.narg('site_id'))
 ORDER BY p.name, s.name, employee_name;
+
+-- name: UpdateEmployeeSiteAssignmentRole :exec
+UPDATE employee_site_assignments
+SET role_on_site = ?
+WHERE company_id = sqlc.arg('company_id') AND public_id = sqlc.arg('public_id');

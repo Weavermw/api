@@ -62,6 +62,10 @@ func decNullVal(s sql.NullString) decimal.Decimal {
 	return decVal(s.String)
 }
 
+func boqRevisionCostImpact(revisedTotal, approvedTotal string) decimal.Decimal {
+	return decVal(revisedTotal).Sub(decVal(approvedTotal))
+}
+
 func moneyStr(d decimal.Decimal) string { return d.Round(2).StringFixed(2) }
 
 func qtyStr(d decimal.Decimal) string { return d.Round(3).StringFixed(3) }
@@ -101,6 +105,8 @@ type boqRevisionView struct {
 	RejectionComment   any    `json:"rejection_comment"`
 	VariationReference any    `json:"variation_reference"`
 	EffectiveDate      any    `json:"effective_date"`
+	CostImpact         any    `json:"cost_impact"`
+	ScheduleImpactDays int32  `json:"schedule_impact_days"`
 	// Every field below is money: nil for callers without boq.view_rates.
 	Subtotal           any    `json:"subtotal"`
 	MarkupPercent      any    `json:"markup_percent"`
@@ -164,10 +170,14 @@ func boqRevisionToView(rev db.BoqRevision, showRates bool) boqRevisionView {
 		Reason:             nullStr(rev.Reason),
 		VariationReference: nullStr(rev.VariationReference),
 		EffectiveDate:      nullDate(rev.EffectiveDate),
+		ScheduleImpactDays: rev.ScheduleImpactDays,
 		CreatedAt:          timeRFC3339(rev.CreatedAt),
 		UpdatedAt:          timeRFC3339(rev.UpdatedAt),
 	}
 	if showRates {
+		if rev.CostImpact.Valid {
+			v.CostImpact = decNullVal(rev.CostImpact).StringFixed(2)
+		}
 		v.Subtotal = decVal(rev.Subtotal).StringFixed(2)
 		v.MarkupPercent = decVal(rev.MarkupPercent).String()
 		v.MarkupAmount = decVal(rev.MarkupAmount).StringFixed(2)
@@ -917,6 +927,7 @@ func (h *ProjectsHandler) NewBoqRevision(w http.ResponseWriter, r *http.Request)
 		Reason             string  `json:"reason"`
 		VariationReference *string `json:"variation_reference"`
 		EffectiveDate      *string `json:"effective_date"`
+		ScheduleImpactDays int32   `json:"schedule_impact_days"`
 	}
 	if r.ContentLength > 0 && !decodeBody(w, r, &req) {
 		return
@@ -924,6 +935,33 @@ func (h *ProjectsHandler) NewBoqRevision(w http.ResponseWriter, r *http.Request)
 	if strings.TrimSpace(req.Reason) == "" {
 		httpx.WriteBadRequest(w, "reason is required - a revision without a reason is an audit question waiting to happen")
 		return
+	}
+	if req.ScheduleImpactDays < -3650 || req.ScheduleImpactDays > 3650 {
+		httpx.WriteBadRequest(w, "schedule_impact_days must be between -3650 and 3650")
+		return
+	}
+	if req.ScheduleImpactDays != 0 {
+		if boq.BoqType != "contract" || !boq.ProjectID.Valid {
+			httpx.WriteBadRequest(w, "schedule impact is only supported for contract BOQs linked to a project")
+			return
+		}
+		project, err := h.q.GetProjectByID(ctx, db.GetProjectByIDParams{
+			CompanyID: scope.CompanyID, ID: uint64(boq.ProjectID.Int64),
+		})
+		if err != nil {
+			slog.ErrorContext(ctx, "new boq revision: project schedule lookup failed", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		}
+		if !project.PlannedEndDate.Valid {
+			httpx.WriteError(w, http.StatusConflict, "set a planned project completion date before adding schedule impact")
+			return
+		}
+		revisedEnd := project.PlannedEndDate.Time.AddDate(0, 0, int(req.ScheduleImpactDays))
+		if project.StartDate.Valid && revisedEnd.Before(project.StartDate.Time) {
+			httpx.WriteBadRequest(w, "schedule impact cannot move the planned completion date before the project start date")
+			return
+		}
 	}
 
 	drafts, err := h.q.CountDraftRevisionsForBoq(ctx, db.CountDraftRevisionsForBoqParams{
@@ -934,7 +972,7 @@ func (h *ProjectsHandler) NewBoqRevision(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if drafts > 0 {
-		httpx.WriteError(w, http.StatusConflict, "this boq already has a draft revision open")
+		httpx.WriteError(w, http.StatusConflict, "this boq already has an open revision or pending approval")
 		return
 	}
 	if !boq.CurrentRevisionID.Valid {
@@ -970,6 +1008,7 @@ func (h *ProjectsHandler) NewBoqRevision(w http.ResponseWriter, r *http.Request)
 			Reason:             sql.NullString{String: strings.TrimSpace(req.Reason), Valid: true},
 			VariationReference: nullIfBlank(stringValue(req.VariationReference)),
 			EffectiveDate:      effective,
+			ScheduleImpactDays: req.ScheduleImpactDays,
 			MarkupPercent:      decVal(source.MarkupPercent).String(),
 			ContingencyPercent: decVal(source.ContingencyPercent).String(),
 			VatPercent:         decVal(source.VatPercent).String(),
@@ -1032,8 +1071,30 @@ func (h *ProjectsHandler) SubmitBoqRevision(w http.ResponseWriter, r *http.Reque
 	}
 
 	err = db.Transact(ctx, h.sqlDB, func(q *db.Queries) error {
+		currentRevision, err := q.GetBoqRevision(ctx, db.GetBoqRevisionParams{
+			CompanyID: scope.CompanyID, ID: rev.ID,
+		})
+		if err != nil {
+			return err
+		}
+		costImpact := decVal(currentRevision.TotalExclVat)
+		if boq.CurrentRevisionID.Valid {
+			currentApproved, err := q.GetBoqRevision(ctx, db.GetBoqRevisionParams{
+				CompanyID: scope.CompanyID, ID: uint64(boq.CurrentRevisionID.Int64),
+			})
+			if err != nil {
+				return err
+			}
+			costImpact = boqRevisionCostImpact(currentRevision.TotalExclVat, currentApproved.TotalExclVat)
+		}
+		if err := q.SetBoqRevisionCostImpact(ctx, db.SetBoqRevisionCostImpactParams{
+			CostImpact: sql.NullString{String: costImpact.StringFixed(2), Valid: true},
+			CompanyID:  scope.CompanyID, ID: rev.ID,
+		}); err != nil {
+			return err
+		}
 		request, err := h.submitApproval(ctx, q, scope.CompanyID, scope.UserID,
-			ApprovalEntityBOQRevision, rev.ID, boq.ProjectID, decVal(rev.TotalExclVat).StringFixed(2))
+			ApprovalEntityBOQRevision, rev.ID, boq.ProjectID, costImpact.Abs().StringFixed(2))
 		if err != nil {
 			return err
 		}
@@ -1057,6 +1118,10 @@ func (h *ProjectsHandler) SubmitBoqRevision(w http.ResponseWriter, r *http.Reque
 		// not configured, and the fix belongs in approval-rules.
 		if errors.Is(err, sql.ErrNoRows) {
 			httpx.WriteError(w, http.StatusConflict, "no approval rule chain could be frozen for this amount")
+			return
+		}
+		if errors.Is(err, errBoqScheduleImpactInvalid) {
+			httpx.WriteError(w, http.StatusConflict, "the project completion date changed; review the schedule impact and try again")
 			return
 		}
 		slog.ErrorContext(ctx, "submit boq revision: transaction failed", "error", err)

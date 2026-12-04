@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/konzani/buildflow/internal/audit"
 	"github.com/konzani/buildflow/internal/db"
 	"github.com/konzani/buildflow/internal/httpx"
+	"github.com/konzani/buildflow/internal/mail"
 	"github.com/konzani/buildflow/internal/numbering"
 	"github.com/konzani/buildflow/internal/rbac"
 )
@@ -161,6 +163,7 @@ type PlanView struct {
 	MaxFileSizeMb    uint32          `json:"max_file_size_mb"`
 	Features         json.RawMessage `json:"features"`
 	PrepaidDiscounts json.RawMessage `json:"prepaid_discounts"`
+	PricingVersion   uint32          `json:"pricing_version"`
 }
 
 // ---------------------------------------------------------------------------
@@ -528,7 +531,46 @@ func (h *CompanyHandler) RegisterCompany(w http.ResponseWriter, r *http.Request)
 	if exposeAuthTokens() {
 		body["email_verification_token"] = verifyTok
 	}
+
+	slog.InfoContext(ctx, "company registered", "email", email, "company", company.Name, "new_user", createdUser, "ip", clientIP(r))
+
+	// Verification mail goes out after the response is decided: SMTP latency
+	// must never hold up signup, and a mail failure must not fail registration.
+	if createdUser && !newUser.EmailVerifiedAt.Valid && verifyTok != "" {
+		go sendVerificationEmail(context.Background(), h.mailer, email, newUser.FirstName, company.Name, verifyTok)
+	} else {
+		reason := "existing_user"
+		if createdUser {
+			reason = "already_verified"
+		}
+		slog.InfoContext(ctx, "verification email skipped", "email", email, "reason", reason)
+	}
+
 	httpx.WriteSuccess(w, http.StatusCreated, body)
+}
+
+// sendVerificationEmail mails the one-click activation link. The link hits the
+// public GET verify endpoint, which marks the address verified and bounces the
+// browser back to the website.
+func sendVerificationEmail(ctx context.Context, m *mail.Mailer, to, firstName, companyName, token string) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	apiBase := os.Getenv("PUBLIC_API_URL")
+	if apiBase == "" {
+		apiBase = os.Getenv("PAYCHANGU_CALLBACK_BASE")
+	}
+	if apiBase == "" {
+		apiBase = "http://localhost:8000"
+	}
+	activateURL := strings.TrimRight(apiBase, "/") + "/v1/auth/verify-email?token=" + token
+
+	subject, textBody, htmlBody := mail.VerifyEmail(firstName, companyName, activateURL)
+	if err := m.SendHTML(to, subject, textBody, htmlBody); err != nil {
+		slog.ErrorContext(ctx, "verification email failed", "error", err, "to", to)
+		return
+	}
+	slog.InfoContext(ctx, "verification email sent", "to", to)
 }
 
 // ---------------------------------------------------------------------------
@@ -997,6 +1039,7 @@ func subscriptionView(s db.GetSubscriptionByCompanyRow) SubscriptionView {
 			MaxFileSizeMb:    s.PlanMaxFileSizeMb,
 			Features:         s.PlanFeatures,
 			PrepaidDiscounts: s.PlanPrepaidDiscounts,
+			PricingVersion:   s.PlanPricingVersion,
 		},
 	}
 }
@@ -1015,6 +1058,7 @@ func planView(p db.Plan) PlanView {
 		MaxFileSizeMb:    p.MaxFileSizeMb,
 		Features:         p.Features,
 		PrepaidDiscounts: p.PrepaidDiscounts,
+		PricingVersion:   p.PricingVersion,
 	}
 }
 

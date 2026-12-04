@@ -460,7 +460,15 @@ func (h *RoleHandler) ReplacePermissions(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if role.IsSystem {
+	// The owner role's own grants are locked: stripping them would lock the
+	// company out of role management entirely.
+	if role.Code == "owner" {
+		httpx.WriteError(w, http.StatusConflict, "the owner role's permissions cannot be changed")
+		return
+	}
+	// Owners may retune any role, including system clones; everyone else can
+	// only touch custom roles.
+	if role.IsSystem && !scope.isOwnerRole() && !scope.IsPlatformAdmin {
 		httpx.WriteError(w, http.StatusConflict, "system roles cannot be edited. Duplicate the role to make a custom one")
 		return
 	}

@@ -380,6 +380,8 @@ type BoqRevision struct {
 	CreatedByUserID    uint64         `json:"created_by_user_id"`
 	CreatedAt          time.Time      `json:"created_at"`
 	UpdatedAt          time.Time      `json:"updated_at"`
+	CostImpact         sql.NullString `json:"cost_impact"`
+	ScheduleImpactDays int32          `json:"schedule_impact_days"`
 }
 
 type BoqSection struct {
@@ -1043,15 +1045,16 @@ type EmployeePensionMembership struct {
 }
 
 type EmployeeSiteAssignment struct {
-	ID               uint64        `json:"id"`
-	PublicID         []byte        `json:"public_id"`
-	CompanyID        uint64        `json:"company_id"`
-	EmployeeID       uint64        `json:"employee_id"`
-	ProjectID        uint64        `json:"project_id"`
-	SiteID           uint64        `json:"site_id"`
-	AssignedByUserID sql.NullInt64 `json:"assigned_by_user_id"`
-	CreatedAt        time.Time     `json:"created_at"`
-	UpdatedAt        time.Time     `json:"updated_at"`
+	ID               uint64         `json:"id"`
+	PublicID         []byte         `json:"public_id"`
+	CompanyID        uint64         `json:"company_id"`
+	EmployeeID       uint64         `json:"employee_id"`
+	ProjectID        uint64         `json:"project_id"`
+	SiteID           uint64         `json:"site_id"`
+	AssignedByUserID sql.NullInt64  `json:"assigned_by_user_id"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
+	RoleOnSite       sql.NullString `json:"role_on_site"`
 }
 
 type EmploymentContract struct {
@@ -1655,7 +1658,6 @@ type PayrollRun struct {
 	TotalPaye          string          `json:"total_paye"`
 	TotalPension       string          `json:"total_pension"`
 	TotalEmployerCost  string          `json:"total_employer_cost"`
-	Warnings           json.RawMessage `json:"warnings"`
 	CalculatedAt       sql.NullTime    `json:"calculated_at"`
 	CalculatedByUserID sql.NullInt64   `json:"calculated_by_user_id"`
 	ApprovedAt         sql.NullTime    `json:"approved_at"`
@@ -1666,6 +1668,7 @@ type PayrollRun struct {
 	Notes              sql.NullString  `json:"notes"`
 	CreatedAt          time.Time       `json:"created_at"`
 	UpdatedAt          time.Time       `json:"updated_at"`
+	Warnings           json.RawMessage `json:"warnings"`
 }
 
 type PayrollRunItem struct {
@@ -1777,6 +1780,18 @@ type Plan struct {
 	MaxStorageMb     uint32          `json:"max_storage_mb"`
 	MaxFileSizeMb    uint32          `json:"max_file_size_mb"`
 	PrepaidDiscounts json.RawMessage `json:"prepaid_discounts"`
+	PricingVersion   uint32          `json:"pricing_version"`
+}
+
+type PlanPricingVersion struct {
+	ID               uint64          `json:"id"`
+	PlanID           uint64          `json:"plan_id"`
+	VersionNo        uint32          `json:"version_no"`
+	PriceMwk         string          `json:"price_mwk"`
+	PrepaidDiscounts json.RawMessage `json:"prepaid_discounts"`
+	EffectiveAt      time.Time       `json:"effective_at"`
+	CreatedBy        sql.NullInt64   `json:"created_by"`
+	CreatedAt        time.Time       `json:"created_at"`
 }
 
 type PlatformSetting struct {
@@ -1793,12 +1808,12 @@ type PostingEvent struct {
 	SourceType     string          `json:"source_type"`
 	SourceID       uint64          `json:"source_id"`
 	Payload        json.RawMessage `json:"payload"`
-	Status         string          `json:"status"`
 	JournalEntryID sql.NullInt64   `json:"journal_entry_id"`
 	Error          sql.NullString  `json:"error"`
 	Attempts       int32           `json:"attempts"`
 	CreatedAt      time.Time       `json:"created_at"`
 	ProcessedAt    sql.NullTime    `json:"processed_at"`
+	Status         string          `json:"status"`
 }
 
 type PostingRule struct {
@@ -2022,6 +2037,7 @@ type PurchaseRequisition struct {
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
 	SiteRequestID     sql.NullInt64  `json:"site_request_id"`
+	SiteID            sql.NullInt64  `json:"site_id"`
 }
 
 type PurchaseRequisitionLine struct {
@@ -2491,6 +2507,7 @@ type Subscription struct {
 	UpdatedAt          time.Time     `json:"updated_at"`
 	PaidUntil          sql.NullTime  `json:"paid_until"`
 	PaymentTermMonths  sql.NullInt32 `json:"payment_term_months"`
+	CreditMwk          string        `json:"credit_mwk"`
 }
 
 type SubscriptionEvent struct {
@@ -2504,6 +2521,28 @@ type SubscriptionEvent struct {
 	ActorUserID    sql.NullInt64   `json:"actor_user_id"`
 	Metadata       json.RawMessage `json:"metadata"`
 	CreatedAt      time.Time       `json:"created_at"`
+}
+
+type SubscriptionInvoice struct {
+	ID                    uint64         `json:"id"`
+	PublicID              []byte         `json:"public_id"`
+	CompanyID             uint64         `json:"company_id"`
+	SubscriptionPaymentID uint64         `json:"subscription_payment_id"`
+	InvoiceNumber         string         `json:"invoice_number"`
+	PlanName              string         `json:"plan_name"`
+	TermMonths            uint32         `json:"term_months"`
+	GrossMwk              string         `json:"gross_mwk"`
+	DiscountMwk           string         `json:"discount_mwk"`
+	AmountMwk             string         `json:"amount_mwk"`
+	Currency              string         `json:"currency"`
+	PeriodStart           sql.NullTime   `json:"period_start"`
+	PeriodEnd             sql.NullTime   `json:"period_end"`
+	Method                sql.NullString `json:"method"`
+	Reference             sql.NullString `json:"reference"`
+	IssuedAt              time.Time      `json:"issued_at"`
+	CreatedAt             time.Time      `json:"created_at"`
+	UpdatedAt             time.Time      `json:"updated_at"`
+	CreditMwk             string         `json:"credit_mwk"`
 }
 
 type SubscriptionPayment struct {
@@ -2531,6 +2570,8 @@ type SubscriptionPayment struct {
 	UpdatedAt       time.Time      `json:"updated_at"`
 	GatewayRef      sql.NullString `json:"gateway_ref"`
 	CheckoutUrl     sql.NullString `json:"checkout_url"`
+	CreditMwk       string         `json:"credit_mwk"`
+	PricingVersion  sql.NullInt32  `json:"pricing_version"`
 }
 
 type Supplier struct {

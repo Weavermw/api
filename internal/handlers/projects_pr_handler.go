@@ -17,8 +17,8 @@ import (
 // Phase 4C: purchase requisitions (doc 7.2, 8.2).
 //
 // A requisition is built from approved material-request lines (requests
-// merge, lines split) or written directly for office and yard purchases with
-// no project. qty_converted on the material request line updates in the same
+// merge, lines split) or written directly for office purchases or site
+// deliveries. qty_converted on the material request line updates in the same
 // transaction that creates the requisition lines, so a quantity can never be
 // requisitioned twice.
 
@@ -33,6 +33,7 @@ type prLineInput struct {
 
 type prRequest struct {
 	ProjectPublicID *string       `json:"project_public_id"`
+	SitePublicID    *string       `json:"site_public_id"`
 	RequiredDate    *string       `json:"required_date"`
 	Purpose         string        `json:"purpose"`
 	Lines           []prLineInput `json:"lines"`
@@ -91,6 +92,8 @@ type prView struct {
 	LineCount         int64              `json:"line_count"`
 	SiteRequestNumber any                `json:"site_request_number"`
 	SiteRequestTitle  any                `json:"site_request_title"`
+	SitePublicID      any                `json:"site_public_id"`
+	SiteName          any                `json:"site_name"`
 	OpenRfqPublicID   any                `json:"open_rfq_public_id"`
 	Lines             []prLineView       `json:"lines,omitempty"`
 	SiteRequest       *prSiteRequestView `json:"site_request,omitempty"`
@@ -143,6 +146,7 @@ func prListToView(row db.ListPurchaseRequisitionsRow) prView {
 		ApprovalRequestID: nullInt(row.ApprovalRequestID),
 		RejectionReason:   nullStr(row.RejectionReason), LineCount: row.LineCount,
 		SiteRequestNumber: nullStr(row.SiteRequestNumber), SiteRequestTitle: nullStr(row.SiteRequestTitle),
+		SitePublicID: strOrNil(row.SitePublicID), SiteName: nullStr(row.SiteName),
 		OpenRfqPublicID: strOrNil(row.OpenRfqPublicID),
 		CreatedAt:       row.CreatedAt.Format("2006-01-02 15:04:05"),
 	}
@@ -167,6 +171,8 @@ func (h *ProjectsHandler) requisitionView(ctx context.Context, w http.ResponseWr
 		Status: row.Status, ProcurementMethod: nullStr(row.ProcurementMethod),
 		ApprovalRequestID: nullInt(row.ApprovalRequestID),
 		RejectionReason:   nullStr(row.RejectionReason),
+		SitePublicID:      strOrNil(row.SitePublicID),
+		SiteName:          nullStr(row.SiteName),
 		CreatedAt:         row.CreatedAt.Format("2006-01-02 15:04:05"),
 	}
 	if pr.SiteRequestID.Valid {
@@ -340,7 +346,7 @@ func (h *ProjectsHandler) insertPRLines(ctx context.Context, q *db.Queries, comp
 }
 
 // CreatePurchaseRequisition POST /v1/requisitions - a direct requisition,
-// optionally with no project at all (office and yard purchases).
+// optionally linked to a project and delivery site.
 func (h *ProjectsHandler) CreatePurchaseRequisition(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	scope, ok := h.resolveScope(w, r)
@@ -368,6 +374,35 @@ func (h *ProjectsHandler) CreatePurchaseRequisition(w http.ResponseWriter, r *ht
 		}
 		projectID = sql.NullInt64{Int64: int64(project.ID), Valid: true}
 	}
+	var siteID sql.NullInt64
+	if raw := stringValue(req.SitePublicID); raw != "" {
+		idBytes, ok := parsePublicID(w, raw)
+		if !ok {
+			return
+		}
+		site, err := h.q.GetProjectSiteByPublicID(ctx, db.GetProjectSiteByPublicIDParams{
+			CompanyID: scope.CompanyID, PublicID: idBytes,
+		})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				httpx.WriteNotFound(w, "project site")
+				return
+			}
+			httpx.WriteInternalError(w)
+			return
+		}
+		if projectID.Valid && site.ProjectID != uint64(projectID.Int64) {
+			httpx.WriteBadRequest(w, "site belongs to another project")
+			return
+		}
+		if !projectID.Valid {
+			if !h.canSeeProject(ctx, w, scope, site.ProjectID) {
+				return
+			}
+			projectID = sql.NullInt64{Int64: int64(site.ProjectID), Valid: true}
+		}
+		siteID = sql.NullInt64{Int64: int64(site.ID), Valid: true}
+	}
 	requiredDate, err := parseDateField("required_date", stringValue(req.RequiredDate))
 	if err != nil {
 		httpx.WriteBadRequest(w, err.Error())
@@ -389,7 +424,7 @@ func (h *ProjectsHandler) CreatePurchaseRequisition(w http.ResponseWriter, r *ht
 		pub, _ := db.NewPublicID()
 		res, err := q.CreatePurchaseRequisition(ctx, db.CreatePurchaseRequisitionParams{
 			PublicID: pub, CompanyID: scope.CompanyID, RequisitionNumber: number,
-			ProjectID: projectID, RequestedByUserID: scope.UserID,
+			ProjectID: projectID, SiteID: siteID, RequestedByUserID: scope.UserID,
 			RequestDate: tenantNow(), RequiredDate: requiredDate,
 			Purpose: purpose, EstimatedTotal: prEstimatedTotal(lines),
 		})
@@ -466,6 +501,8 @@ func (h *ProjectsHandler) CreateRequisitionFromRequests(w http.ResponseWriter, r
 		}
 		touchedRequests := make(map[uint64]bool)
 		projectID := sql.NullInt64{}
+		siteID := sql.NullInt64{}
+		sourceSiteSet := false
 		type chosen struct {
 			line db.MaterialRequestLine
 			qty  decimal.Decimal
@@ -504,6 +541,13 @@ func (h *ProjectsHandler) CreateRequisitionFromRequests(w http.ResponseWriter, r
 			if !projectID.Valid {
 				projectID = sql.NullInt64{Int64: int64(mr.ProjectID), Valid: true}
 			}
+			if !sourceSiteSet {
+				siteID = mr.SiteID
+				sourceSiteSet = true
+			} else if siteID.Valid != mr.SiteID.Valid ||
+				(siteID.Valid && siteID.Int64 != mr.SiteID.Int64) {
+				return errf("all lines must belong to the same delivery site; split requests for different sites")
+			}
 			qty, err := decimal.NewFromString(strings.TrimSpace(in.Quantity))
 			if err != nil || !qty.IsPositive() {
 				return errf("line %d: quantity must be a positive number", i+1)
@@ -526,7 +570,7 @@ func (h *ProjectsHandler) CreateRequisitionFromRequests(w http.ResponseWriter, r
 		pub, _ := db.NewPublicID()
 		res, err := q.CreatePurchaseRequisition(ctx, db.CreatePurchaseRequisitionParams{
 			PublicID: pub, CompanyID: scope.CompanyID, RequisitionNumber: number,
-			ProjectID: projectID, RequestedByUserID: scope.UserID,
+			ProjectID: projectID, SiteID: siteID, RequestedByUserID: scope.UserID,
 			RequestDate: tenantNow(), RequiredDate: requiredDate,
 			Purpose: purpose, EstimatedTotal: moneyStr(total),
 		})
@@ -753,6 +797,53 @@ func (h *ProjectsHandler) UpdateRequisition(w http.ResponseWriter, r *http.Reque
 			projectID = sql.NullInt64{Int64: int64(project.ID), Valid: true}
 		}
 	}
+	siteID := pr.SiteID
+	if req.SitePublicID != nil {
+		raw := strings.TrimSpace(*req.SitePublicID)
+		if raw == "" {
+			siteID = sql.NullInt64{}
+		} else {
+			idBytes, ok := parsePublicID(w, raw)
+			if !ok {
+				return
+			}
+			site, err := h.q.GetProjectSiteByPublicID(ctx, db.GetProjectSiteByPublicIDParams{
+				CompanyID: scope.CompanyID, PublicID: idBytes,
+			})
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					httpx.WriteNotFound(w, "project site")
+					return
+				}
+				httpx.WriteInternalError(w)
+				return
+			}
+			if projectID.Valid && site.ProjectID != uint64(projectID.Int64) {
+				httpx.WriteBadRequest(w, "site belongs to another project")
+				return
+			}
+			if !projectID.Valid {
+				if !h.canSeeProject(ctx, w, scope, site.ProjectID) {
+					return
+				}
+				projectID = sql.NullInt64{Int64: int64(site.ProjectID), Valid: true}
+			}
+			siteID = sql.NullInt64{Int64: int64(site.ID), Valid: true}
+		}
+	}
+	if siteID.Valid {
+		site, err := h.q.GetProjectSite(ctx, db.GetProjectSiteParams{
+			CompanyID: scope.CompanyID, ID: uint64(siteID.Int64),
+		})
+		if err != nil {
+			httpx.WriteInternalError(w)
+			return
+		}
+		if !projectID.Valid || site.ProjectID != uint64(projectID.Int64) {
+			httpx.WriteBadRequest(w, "delivery site must belong to the selected project")
+			return
+		}
+	}
 
 	var lines []mrParsedLine
 	replaceLines := req.Lines != nil
@@ -796,7 +887,7 @@ func (h *ProjectsHandler) UpdateRequisition(w http.ResponseWriter, r *http.Reque
 			}
 			total := prEstimatedTotal(lines)
 			if err := q.UpdatePurchaseRequisitionHeader(ctx, db.UpdatePurchaseRequisitionHeaderParams{
-				ProjectID: projectID, RequestDate: pr.RequestDate, RequiredDate: requiredDate,
+				ProjectID: projectID, SiteID: siteID, RequestDate: pr.RequestDate, RequiredDate: requiredDate,
 				Purpose: purpose, EstimatedTotal: total,
 				CompanyID: scope.CompanyID, ID: pr.ID,
 			}); err != nil {
@@ -810,7 +901,7 @@ func (h *ProjectsHandler) UpdateRequisition(w http.ResponseWriter, r *http.Reque
 			return h.insertPRLines(ctx, q, scope.CompanyID, pr.ID, lines)
 		}
 		if err := q.UpdatePurchaseRequisitionHeader(ctx, db.UpdatePurchaseRequisitionHeaderParams{
-			ProjectID: projectID, RequestDate: pr.RequestDate, RequiredDate: requiredDate,
+			ProjectID: projectID, SiteID: siteID, RequestDate: pr.RequestDate, RequiredDate: requiredDate,
 			Purpose: purpose, EstimatedTotal: pr.EstimatedTotal,
 			CompanyID: scope.CompanyID, ID: pr.ID,
 		}); err != nil {
@@ -1078,9 +1169,9 @@ func (h *ProjectsHandler) applyPurchaseRequisitionOutcome(ctx context.Context, q
 		// Sent back to the requester with the approver's comment; the row stays
 		// visible in Procurement as 'returned' until it is edited and resubmitted.
 		return q.SetPurchaseRequisitionOutcome(ctx, db.SetPurchaseRequisitionOutcomeParams{
-			Status: "returned",
+			Status:          "returned",
 			RejectionReason: sql.NullString{String: comment, Valid: comment != ""},
-			CompanyID: request.CompanyID, ID: request.EntityID,
+			CompanyID:       request.CompanyID, ID: request.EntityID,
 		})
 	case "cancelled":
 		return q.SetPurchaseRequisitionOutcome(ctx, db.SetPurchaseRequisitionOutcomeParams{

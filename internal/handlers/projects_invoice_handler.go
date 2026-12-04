@@ -1122,10 +1122,13 @@ func (h *ProjectsHandler) ApproveSupplierInvoice(w http.ResponseWriter, r *http.
 		if settings.RequireSeparateInvoiceCaptureAndApproval && locked.CapturedByUserID == scope.UserID {
 			return errInvoiceSelfApprove
 		}
-		return q.ApproveSupplierInvoice(ctx, db.ApproveSupplierInvoiceParams{
+		if err := q.ApproveSupplierInvoice(ctx, db.ApproveSupplierInvoiceParams{
 			ApprovedByUserID: sql.NullInt64{Int64: int64(scope.UserID), Valid: true},
 			CompanyID:        scope.CompanyID, ID: locked.ID,
-		})
+		}); err != nil {
+			return err
+		}
+		return enqueueSupplierInvoicePostingEvents(ctx, q, locked, scope.UserID)
 	})
 	if err != nil {
 		switch {
@@ -1165,9 +1168,22 @@ func (h *ProjectsHandler) applySupplierInvoiceOutcome(ctx context.Context, q *db
 	request db.ApprovalRequest, status string, actedBy sql.NullInt64) error {
 	switch status {
 	case "approved":
-		return q.ApproveSupplierInvoice(ctx, db.ApproveSupplierInvoiceParams{
+		if err := q.ApproveSupplierInvoice(ctx, db.ApproveSupplierInvoiceParams{
 			ApprovedByUserID: actedBy, CompanyID: request.CompanyID, ID: request.EntityID,
+		}); err != nil {
+			return err
+		}
+		invoice, err := q.GetSupplierInvoice(ctx, db.GetSupplierInvoiceParams{
+			CompanyID: request.CompanyID, ID: request.EntityID,
 		})
+		if err != nil {
+			return err
+		}
+		actorID := invoice.CapturedByUserID
+		if actedBy.Valid && actedBy.Int64 > 0 {
+			actorID = uint64(actedBy.Int64)
+		}
+		return enqueueSupplierInvoicePostingEvents(ctx, q, invoice, actorID)
 	case "rejected":
 		return q.SetSupplierInvoiceOutcome(ctx, db.SetSupplierInvoiceOutcomeParams{
 			Status: "rejected", CompanyID: request.CompanyID, ID: request.EntityID,

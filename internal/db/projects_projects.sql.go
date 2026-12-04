@@ -38,6 +38,32 @@ func (q *Queries) AddProjectMember(ctx context.Context, arg AddProjectMemberPara
 	)
 }
 
+const applyBoqRevisionScheduleImpact = `-- name: ApplyBoqRevisionScheduleImpact :execresult
+UPDATE projects
+SET planned_end_date = DATE_ADD(planned_end_date, INTERVAL CAST(? AS SIGNED) DAY),
+    updated_at = NOW(6)
+WHERE company_id = ?
+  AND id = ?
+  AND deleted_at IS NULL
+  AND planned_end_date IS NOT NULL
+  AND DATE_ADD(planned_end_date, INTERVAL CAST(? AS SIGNED) DAY) >= COALESCE(start_date, '1000-01-01')
+`
+
+type ApplyBoqRevisionScheduleImpactParams struct {
+	Days      int64  `json:"days"`
+	CompanyID uint64 `json:"company_id"`
+	ID        uint64 `json:"id"`
+}
+
+func (q *Queries) ApplyBoqRevisionScheduleImpact(ctx context.Context, arg ApplyBoqRevisionScheduleImpactParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, applyBoqRevisionScheduleImpact,
+		arg.Days,
+		arg.CompanyID,
+		arg.ID,
+		arg.Days,
+	)
+}
+
 const clearDefaultProjectSite = `-- name: ClearDefaultProjectSite :exec
 UPDATE project_sites SET is_default_delivery = 0
 WHERE company_id = ? AND project_id = ? AND is_default_delivery = 1
@@ -62,7 +88,10 @@ WHERE p.company_id = ?
        OR EXISTS (SELECT 1 FROM project_members pm
                   WHERE pm.company_id = p.company_id AND pm.project_id = p.id
                     AND pm.user_id = ?
-                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE())))
+                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE()))
+       OR EXISTS (SELECT 1 FROM site_staff_assignments ssa
+                  WHERE ssa.company_id = p.company_id AND ssa.project_id = p.id
+                    AND ssa.user_id = ?))
   AND (? IS NULL OR p.status = ?)
   AND (? IS NULL OR p.client_id = ?)
   AND (? IS NULL
@@ -83,6 +112,7 @@ func (q *Queries) CountProjects(ctx context.Context, arg CountProjectsParams) (i
 	row := q.db.QueryRowContext(ctx, countProjects,
 		arg.CompanyID,
 		arg.ViewAll,
+		arg.UserID,
 		arg.UserID,
 		arg.Status,
 		arg.Status,
@@ -346,7 +376,10 @@ WHERE p.company_id = ?
        OR EXISTS (SELECT 1 FROM project_members pm
                   WHERE pm.company_id = p.company_id AND pm.project_id = p.id
                     AND pm.user_id = ?
-                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE())))
+                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE()))
+       OR EXISTS (SELECT 1 FROM site_staff_assignments ssa
+                  WHERE ssa.company_id = p.company_id AND ssa.project_id = p.id
+                    AND ssa.user_id = ?))
 `
 
 type GetProjectByIDScopedParams struct {
@@ -361,6 +394,7 @@ func (q *Queries) GetProjectByIDScoped(ctx context.Context, arg GetProjectByIDSc
 		arg.CompanyID,
 		arg.ID,
 		arg.ViewAll,
+		arg.UserID,
 		arg.UserID,
 	)
 	var i Project
@@ -899,7 +933,10 @@ WHERE p.company_id = ?
        OR EXISTS (SELECT 1 FROM project_members pm
                   WHERE pm.company_id = p.company_id AND pm.project_id = p.id
                     AND pm.user_id = ?
-                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE())))
+                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE()))
+       OR EXISTS (SELECT 1 FROM site_staff_assignments ssa
+                  WHERE ssa.company_id = p.company_id AND ssa.project_id = p.id
+                    AND ssa.user_id = ?))
   AND (? IS NULL OR p.status = ?)
   AND (? IS NULL OR p.client_id = ?)
   AND (? IS NULL
@@ -927,6 +964,7 @@ func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]P
 	rows, err := q.db.QueryContext(ctx, listProjects,
 		arg.CompanyID,
 		arg.ViewAll,
+		arg.UserID,
 		arg.UserID,
 		arg.Status,
 		arg.Status,

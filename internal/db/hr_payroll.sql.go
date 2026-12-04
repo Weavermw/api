@@ -124,7 +124,8 @@ func (q *Queries) GetActiveTaxTable(ctx context.Context, arg GetActiveTaxTablePa
 }
 
 const getPayrollRun = `-- name: GetPayrollRun :one
-SELECT r.id, r.public_id, r.company_id, r.run_number, r.pay_group_id, r.run_type, r.period_start, r.period_end, r.pay_date, r.tax_month, r.status, r.tax_table_id, r.employee_count, r.total_gross, r.total_taxable, r.total_pensionable, r.total_deductions, r.total_net, r.total_paye, r.total_pension, r.total_employer_cost, r.warnings, r.calculated_at, r.calculated_by_user_id, r.approved_at, r.approved_by_user_id, r.paid_at, r.locked_at, r.cancelled_at, r.notes, r.created_at, r.updated_at, g.name AS pay_group_name, g.frequency AS pay_group_frequency
+SELECT r.id, r.public_id, r.company_id, r.run_number, r.pay_group_id, r.run_type, r.period_start, r.period_end, r.pay_date, r.tax_month, r.status, r.tax_table_id, r.employee_count, r.total_gross, r.total_taxable, r.total_pensionable, r.total_deductions, r.total_net, r.total_paye, r.total_pension, r.total_employer_cost, r.calculated_at, r.calculated_by_user_id, r.approved_at, r.approved_by_user_id, r.paid_at, r.locked_at, r.cancelled_at, r.notes, r.created_at, r.updated_at, r.warnings, g.name AS pay_group_name, g.frequency AS pay_group_frequency,
+       g.public_id AS pay_group_public_id
 FROM payroll_runs r
 JOIN pay_groups g ON g.company_id = r.company_id AND g.id = r.pay_group_id
 WHERE r.company_id = ? AND r.id = ?
@@ -157,7 +158,6 @@ type GetPayrollRunRow struct {
 	TotalPaye          string          `json:"total_paye"`
 	TotalPension       string          `json:"total_pension"`
 	TotalEmployerCost  string          `json:"total_employer_cost"`
-	Warnings           json.RawMessage `json:"warnings"`
 	CalculatedAt       sql.NullTime    `json:"calculated_at"`
 	CalculatedByUserID sql.NullInt64   `json:"calculated_by_user_id"`
 	ApprovedAt         sql.NullTime    `json:"approved_at"`
@@ -168,8 +168,10 @@ type GetPayrollRunRow struct {
 	Notes              sql.NullString  `json:"notes"`
 	CreatedAt          time.Time       `json:"created_at"`
 	UpdatedAt          time.Time       `json:"updated_at"`
+	Warnings           json.RawMessage `json:"warnings"`
 	PayGroupName       string          `json:"pay_group_name"`
 	PayGroupFrequency  string          `json:"pay_group_frequency"`
+	PayGroupPublicID   []byte          `json:"pay_group_public_id"`
 }
 
 func (q *Queries) GetPayrollRun(ctx context.Context, arg GetPayrollRunParams) (GetPayrollRunRow, error) {
@@ -197,7 +199,6 @@ func (q *Queries) GetPayrollRun(ctx context.Context, arg GetPayrollRunParams) (G
 		&i.TotalPaye,
 		&i.TotalPension,
 		&i.TotalEmployerCost,
-		&i.Warnings,
 		&i.CalculatedAt,
 		&i.CalculatedByUserID,
 		&i.ApprovedAt,
@@ -208,14 +209,17 @@ func (q *Queries) GetPayrollRun(ctx context.Context, arg GetPayrollRunParams) (G
 		&i.Notes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Warnings,
 		&i.PayGroupName,
 		&i.PayGroupFrequency,
+		&i.PayGroupPublicID,
 	)
 	return i, err
 }
 
 const getPayrollRunByPublicID = `-- name: GetPayrollRunByPublicID :one
-SELECT r.id, r.public_id, r.company_id, r.run_number, r.pay_group_id, r.run_type, r.period_start, r.period_end, r.pay_date, r.tax_month, r.status, r.tax_table_id, r.employee_count, r.total_gross, r.total_taxable, r.total_pensionable, r.total_deductions, r.total_net, r.total_paye, r.total_pension, r.total_employer_cost, r.warnings, r.calculated_at, r.calculated_by_user_id, r.approved_at, r.approved_by_user_id, r.paid_at, r.locked_at, r.cancelled_at, r.notes, r.created_at, r.updated_at, g.name AS pay_group_name, g.frequency AS pay_group_frequency
+SELECT r.id, r.public_id, r.company_id, r.run_number, r.pay_group_id, r.run_type, r.period_start, r.period_end, r.pay_date, r.tax_month, r.status, r.tax_table_id, r.employee_count, r.total_gross, r.total_taxable, r.total_pensionable, r.total_deductions, r.total_net, r.total_paye, r.total_pension, r.total_employer_cost, r.calculated_at, r.calculated_by_user_id, r.approved_at, r.approved_by_user_id, r.paid_at, r.locked_at, r.cancelled_at, r.notes, r.created_at, r.updated_at, r.warnings, g.name AS pay_group_name, g.frequency AS pay_group_frequency,
+       g.public_id AS pay_group_public_id
 FROM payroll_runs r
 JOIN pay_groups g ON g.company_id = r.company_id AND g.id = r.pay_group_id
 WHERE r.company_id = ? AND r.public_id = ?
@@ -248,7 +252,6 @@ type GetPayrollRunByPublicIDRow struct {
 	TotalPaye          string          `json:"total_paye"`
 	TotalPension       string          `json:"total_pension"`
 	TotalEmployerCost  string          `json:"total_employer_cost"`
-	Warnings           json.RawMessage `json:"warnings"`
 	CalculatedAt       sql.NullTime    `json:"calculated_at"`
 	CalculatedByUserID sql.NullInt64   `json:"calculated_by_user_id"`
 	ApprovedAt         sql.NullTime    `json:"approved_at"`
@@ -259,8 +262,10 @@ type GetPayrollRunByPublicIDRow struct {
 	Notes              sql.NullString  `json:"notes"`
 	CreatedAt          time.Time       `json:"created_at"`
 	UpdatedAt          time.Time       `json:"updated_at"`
+	Warnings           json.RawMessage `json:"warnings"`
 	PayGroupName       string          `json:"pay_group_name"`
 	PayGroupFrequency  string          `json:"pay_group_frequency"`
+	PayGroupPublicID   []byte          `json:"pay_group_public_id"`
 }
 
 func (q *Queries) GetPayrollRunByPublicID(ctx context.Context, arg GetPayrollRunByPublicIDParams) (GetPayrollRunByPublicIDRow, error) {
@@ -288,7 +293,6 @@ func (q *Queries) GetPayrollRunByPublicID(ctx context.Context, arg GetPayrollRun
 		&i.TotalPaye,
 		&i.TotalPension,
 		&i.TotalEmployerCost,
-		&i.Warnings,
 		&i.CalculatedAt,
 		&i.CalculatedByUserID,
 		&i.ApprovedAt,
@@ -299,8 +303,10 @@ func (q *Queries) GetPayrollRunByPublicID(ctx context.Context, arg GetPayrollRun
 		&i.Notes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Warnings,
 		&i.PayGroupName,
 		&i.PayGroupFrequency,
+		&i.PayGroupPublicID,
 	)
 	return i, err
 }
@@ -367,9 +373,10 @@ func (q *Queries) InsertPayrollItemLine(ctx context.Context, arg InsertPayrollIt
 const insertPayrollRunItem = `-- name: InsertPayrollRunItem :execresult
 INSERT INTO payroll_run_items (public_id, company_id, run_id, employee_id, pay_setup_id,
   contract_id, pay_basis, pay_frequency, base_rate, days_worked, days_paid,
-  gross_pay, taxable_pay, pensionable_pay, paye, employee_pension, other_deductions,
-  net_pay, employer_pension, employer_other_cost, total_employer_cost, calc_details)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  hours_worked, hours_paid, gross_pay, taxable_pay, pensionable_pay, paye,
+  employee_pension, other_deductions, net_pay, employer_pension, employer_other_cost,
+  total_employer_cost, calc_details)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertPayrollRunItemParams struct {
@@ -384,6 +391,8 @@ type InsertPayrollRunItemParams struct {
 	BaseRate          sql.NullString  `json:"base_rate"`
 	DaysWorked        string          `json:"days_worked"`
 	DaysPaid          string          `json:"days_paid"`
+	HoursWorked       string          `json:"hours_worked"`
+	HoursPaid         string          `json:"hours_paid"`
 	GrossPay          string          `json:"gross_pay"`
 	TaxablePay        string          `json:"taxable_pay"`
 	PensionablePay    string          `json:"pensionable_pay"`
@@ -410,6 +419,8 @@ func (q *Queries) InsertPayrollRunItem(ctx context.Context, arg InsertPayrollRun
 		arg.BaseRate,
 		arg.DaysWorked,
 		arg.DaysPaid,
+		arg.HoursWorked,
+		arg.HoursPaid,
 		arg.GrossPay,
 		arg.TaxablePay,
 		arg.PensionablePay,
@@ -427,7 +438,9 @@ func (q *Queries) InsertPayrollRunItem(ctx context.Context, arg InsertPayrollRun
 const listActivePaySetupsForGroup = `-- name: ListActivePaySetupsForGroup :many
 SELECT ps.id, ps.public_id, ps.company_id, ps.employee_id, ps.contract_id, ps.pay_group_id, ps.pay_basis, ps.pay_frequency, ps.base_rate, ps.currency, ps.overtime_eligible, ps.paid_public_holidays, ps.is_pensionable, ps.pension_fund_id, ps.effective_from, ps.effective_to, ps.status, ps.reason, ps.requested_by_user_id, ps.approved_by_user_id, ps.approved_at, ps.created_at, ps.updated_at, e.first_name, e.last_name, e.employee_number,
        BIN_TO_UUID(e.public_id) AS employee_public_id,
-       c.id AS contract_row_id, c.contract_number
+       c.id AS contract_row_id, c.contract_number,
+       c.work_week_days AS contract_work_week_days,
+       c.standard_daily_hours AS contract_standard_daily_hours
 FROM employee_pay_setups ps
 JOIN employees e ON e.company_id = ps.company_id AND e.id = ps.employee_id
 LEFT JOIN employment_contracts c ON c.company_id = ps.company_id AND c.id = ps.contract_id
@@ -445,35 +458,37 @@ type ListActivePaySetupsForGroupParams struct {
 }
 
 type ListActivePaySetupsForGroupRow struct {
-	ID                 uint64         `json:"id"`
-	PublicID           []byte         `json:"public_id"`
-	CompanyID          uint64         `json:"company_id"`
-	EmployeeID         uint64         `json:"employee_id"`
-	ContractID         uint64         `json:"contract_id"`
-	PayGroupID         uint64         `json:"pay_group_id"`
-	PayBasis           string         `json:"pay_basis"`
-	PayFrequency       string         `json:"pay_frequency"`
-	BaseRate           sql.NullString `json:"base_rate"`
-	Currency           string         `json:"currency"`
-	OvertimeEligible   bool           `json:"overtime_eligible"`
-	PaidPublicHolidays bool           `json:"paid_public_holidays"`
-	IsPensionable      bool           `json:"is_pensionable"`
-	PensionFundID      sql.NullInt64  `json:"pension_fund_id"`
-	EffectiveFrom      time.Time      `json:"effective_from"`
-	EffectiveTo        sql.NullTime   `json:"effective_to"`
-	Status             string         `json:"status"`
-	Reason             sql.NullString `json:"reason"`
-	RequestedByUserID  uint64         `json:"requested_by_user_id"`
-	ApprovedByUserID   sql.NullInt64  `json:"approved_by_user_id"`
-	ApprovedAt         sql.NullTime   `json:"approved_at"`
-	CreatedAt          time.Time      `json:"created_at"`
-	UpdatedAt          time.Time      `json:"updated_at"`
-	FirstName          string         `json:"first_name"`
-	LastName           string         `json:"last_name"`
-	EmployeeNumber     string         `json:"employee_number"`
-	EmployeePublicID   string         `json:"employee_public_id"`
-	ContractRowID      sql.NullInt64  `json:"contract_row_id"`
-	ContractNumber     sql.NullString `json:"contract_number"`
+	ID                         uint64         `json:"id"`
+	PublicID                   []byte         `json:"public_id"`
+	CompanyID                  uint64         `json:"company_id"`
+	EmployeeID                 uint64         `json:"employee_id"`
+	ContractID                 uint64         `json:"contract_id"`
+	PayGroupID                 uint64         `json:"pay_group_id"`
+	PayBasis                   string         `json:"pay_basis"`
+	PayFrequency               string         `json:"pay_frequency"`
+	BaseRate                   sql.NullString `json:"base_rate"`
+	Currency                   string         `json:"currency"`
+	OvertimeEligible           bool           `json:"overtime_eligible"`
+	PaidPublicHolidays         bool           `json:"paid_public_holidays"`
+	IsPensionable              bool           `json:"is_pensionable"`
+	PensionFundID              sql.NullInt64  `json:"pension_fund_id"`
+	EffectiveFrom              time.Time      `json:"effective_from"`
+	EffectiveTo                sql.NullTime   `json:"effective_to"`
+	Status                     string         `json:"status"`
+	Reason                     sql.NullString `json:"reason"`
+	RequestedByUserID          uint64         `json:"requested_by_user_id"`
+	ApprovedByUserID           sql.NullInt64  `json:"approved_by_user_id"`
+	ApprovedAt                 sql.NullTime   `json:"approved_at"`
+	CreatedAt                  time.Time      `json:"created_at"`
+	UpdatedAt                  time.Time      `json:"updated_at"`
+	FirstName                  string         `json:"first_name"`
+	LastName                   string         `json:"last_name"`
+	EmployeeNumber             string         `json:"employee_number"`
+	EmployeePublicID           string         `json:"employee_public_id"`
+	ContractRowID              sql.NullInt64  `json:"contract_row_id"`
+	ContractNumber             sql.NullString `json:"contract_number"`
+	ContractWorkWeekDays       sql.NullInt16  `json:"contract_work_week_days"`
+	ContractStandardDailyHours sql.NullString `json:"contract_standard_daily_hours"`
 }
 
 func (q *Queries) ListActivePaySetupsForGroup(ctx context.Context, arg ListActivePaySetupsForGroupParams) ([]ListActivePaySetupsForGroupRow, error) {
@@ -520,6 +535,8 @@ func (q *Queries) ListActivePaySetupsForGroup(ctx context.Context, arg ListActiv
 			&i.EmployeePublicID,
 			&i.ContractRowID,
 			&i.ContractNumber,
+			&i.ContractWorkWeekDays,
+			&i.ContractStandardDailyHours,
 		); err != nil {
 			return nil, err
 		}
@@ -701,7 +718,8 @@ func (q *Queries) ListPayrollRunItems(ctx context.Context, arg ListPayrollRunIte
 }
 
 const listPayrollRuns = `-- name: ListPayrollRuns :many
-SELECT r.id, r.public_id, r.company_id, r.run_number, r.pay_group_id, r.run_type, r.period_start, r.period_end, r.pay_date, r.tax_month, r.status, r.tax_table_id, r.employee_count, r.total_gross, r.total_taxable, r.total_pensionable, r.total_deductions, r.total_net, r.total_paye, r.total_pension, r.total_employer_cost, r.warnings, r.calculated_at, r.calculated_by_user_id, r.approved_at, r.approved_by_user_id, r.paid_at, r.locked_at, r.cancelled_at, r.notes, r.created_at, r.updated_at, g.name AS pay_group_name
+SELECT r.id, r.public_id, r.company_id, r.run_number, r.pay_group_id, r.run_type, r.period_start, r.period_end, r.pay_date, r.tax_month, r.status, r.tax_table_id, r.employee_count, r.total_gross, r.total_taxable, r.total_pensionable, r.total_deductions, r.total_net, r.total_paye, r.total_pension, r.total_employer_cost, r.calculated_at, r.calculated_by_user_id, r.approved_at, r.approved_by_user_id, r.paid_at, r.locked_at, r.cancelled_at, r.notes, r.created_at, r.updated_at, r.warnings, g.name AS pay_group_name, g.frequency AS pay_group_frequency,
+       g.public_id AS pay_group_public_id
 FROM payroll_runs r
 JOIN pay_groups g ON g.company_id = r.company_id AND g.id = r.pay_group_id
 WHERE r.company_id = ?
@@ -740,7 +758,6 @@ type ListPayrollRunsRow struct {
 	TotalPaye          string          `json:"total_paye"`
 	TotalPension       string          `json:"total_pension"`
 	TotalEmployerCost  string          `json:"total_employer_cost"`
-	Warnings           json.RawMessage `json:"warnings"`
 	CalculatedAt       sql.NullTime    `json:"calculated_at"`
 	CalculatedByUserID sql.NullInt64   `json:"calculated_by_user_id"`
 	ApprovedAt         sql.NullTime    `json:"approved_at"`
@@ -751,7 +768,10 @@ type ListPayrollRunsRow struct {
 	Notes              sql.NullString  `json:"notes"`
 	CreatedAt          time.Time       `json:"created_at"`
 	UpdatedAt          time.Time       `json:"updated_at"`
+	Warnings           json.RawMessage `json:"warnings"`
 	PayGroupName       string          `json:"pay_group_name"`
+	PayGroupFrequency  string          `json:"pay_group_frequency"`
+	PayGroupPublicID   []byte          `json:"pay_group_public_id"`
 }
 
 func (q *Queries) ListPayrollRuns(ctx context.Context, arg ListPayrollRunsParams) ([]ListPayrollRunsRow, error) {
@@ -791,7 +811,6 @@ func (q *Queries) ListPayrollRuns(ctx context.Context, arg ListPayrollRunsParams
 			&i.TotalPaye,
 			&i.TotalPension,
 			&i.TotalEmployerCost,
-			&i.Warnings,
 			&i.CalculatedAt,
 			&i.CalculatedByUserID,
 			&i.ApprovedAt,
@@ -802,7 +821,10 @@ func (q *Queries) ListPayrollRuns(ctx context.Context, arg ListPayrollRunsParams
 			&i.Notes,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Warnings,
 			&i.PayGroupName,
+			&i.PayGroupFrequency,
+			&i.PayGroupPublicID,
 		); err != nil {
 			return nil, err
 		}
@@ -933,19 +955,116 @@ func (q *Queries) ListTaxTableBands(ctx context.Context, taxTableID uint64) ([]L
 	return items, nil
 }
 
+const lockPayrollRunForUpdate = `-- name: LockPayrollRunForUpdate :one
+SELECT r.id, r.public_id, r.company_id, r.run_number, r.pay_group_id, r.run_type, r.period_start, r.period_end, r.pay_date, r.tax_month, r.status, r.tax_table_id, r.employee_count, r.total_gross, r.total_taxable, r.total_pensionable, r.total_deductions, r.total_net, r.total_paye, r.total_pension, r.total_employer_cost, r.calculated_at, r.calculated_by_user_id, r.approved_at, r.approved_by_user_id, r.paid_at, r.locked_at, r.cancelled_at, r.notes, r.created_at, r.updated_at, r.warnings, g.name AS pay_group_name, g.frequency AS pay_group_frequency,
+       g.public_id AS pay_group_public_id
+FROM payroll_runs r
+JOIN pay_groups g ON g.company_id = r.company_id AND g.id = r.pay_group_id
+WHERE r.company_id = ? AND r.id = ?
+FOR UPDATE
+`
+
+type LockPayrollRunForUpdateParams struct {
+	CompanyID uint64 `json:"company_id"`
+	ID        uint64 `json:"id"`
+}
+
+type LockPayrollRunForUpdateRow struct {
+	ID                 uint64          `json:"id"`
+	PublicID           []byte          `json:"public_id"`
+	CompanyID          uint64          `json:"company_id"`
+	RunNumber          string          `json:"run_number"`
+	PayGroupID         uint64          `json:"pay_group_id"`
+	RunType            string          `json:"run_type"`
+	PeriodStart        time.Time       `json:"period_start"`
+	PeriodEnd          time.Time       `json:"period_end"`
+	PayDate            time.Time       `json:"pay_date"`
+	TaxMonth           string          `json:"tax_month"`
+	Status             string          `json:"status"`
+	TaxTableID         sql.NullInt64   `json:"tax_table_id"`
+	EmployeeCount      uint32          `json:"employee_count"`
+	TotalGross         string          `json:"total_gross"`
+	TotalTaxable       string          `json:"total_taxable"`
+	TotalPensionable   string          `json:"total_pensionable"`
+	TotalDeductions    string          `json:"total_deductions"`
+	TotalNet           string          `json:"total_net"`
+	TotalPaye          string          `json:"total_paye"`
+	TotalPension       string          `json:"total_pension"`
+	TotalEmployerCost  string          `json:"total_employer_cost"`
+	CalculatedAt       sql.NullTime    `json:"calculated_at"`
+	CalculatedByUserID sql.NullInt64   `json:"calculated_by_user_id"`
+	ApprovedAt         sql.NullTime    `json:"approved_at"`
+	ApprovedByUserID   sql.NullInt64   `json:"approved_by_user_id"`
+	PaidAt             sql.NullTime    `json:"paid_at"`
+	LockedAt           sql.NullTime    `json:"locked_at"`
+	CancelledAt        sql.NullTime    `json:"cancelled_at"`
+	Notes              sql.NullString  `json:"notes"`
+	CreatedAt          time.Time       `json:"created_at"`
+	UpdatedAt          time.Time       `json:"updated_at"`
+	Warnings           json.RawMessage `json:"warnings"`
+	PayGroupName       string          `json:"pay_group_name"`
+	PayGroupFrequency  string          `json:"pay_group_frequency"`
+	PayGroupPublicID   []byte          `json:"pay_group_public_id"`
+}
+
+func (q *Queries) LockPayrollRunForUpdate(ctx context.Context, arg LockPayrollRunForUpdateParams) (LockPayrollRunForUpdateRow, error) {
+	row := q.db.QueryRowContext(ctx, lockPayrollRunForUpdate, arg.CompanyID, arg.ID)
+	var i LockPayrollRunForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CompanyID,
+		&i.RunNumber,
+		&i.PayGroupID,
+		&i.RunType,
+		&i.PeriodStart,
+		&i.PeriodEnd,
+		&i.PayDate,
+		&i.TaxMonth,
+		&i.Status,
+		&i.TaxTableID,
+		&i.EmployeeCount,
+		&i.TotalGross,
+		&i.TotalTaxable,
+		&i.TotalPensionable,
+		&i.TotalDeductions,
+		&i.TotalNet,
+		&i.TotalPaye,
+		&i.TotalPension,
+		&i.TotalEmployerCost,
+		&i.CalculatedAt,
+		&i.CalculatedByUserID,
+		&i.ApprovedAt,
+		&i.ApprovedByUserID,
+		&i.PaidAt,
+		&i.LockedAt,
+		&i.CancelledAt,
+		&i.Notes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Warnings,
+		&i.PayGroupName,
+		&i.PayGroupFrequency,
+		&i.PayGroupPublicID,
+	)
+	return i, err
+}
+
 const markPayrollItemsPaid = `-- name: MarkPayrollItemsPaid :exec
 UPDATE payroll_run_items
-SET payment_status = 'paid', paid_at = NOW(6), updated_at = NOW(6)
+SET payment_status = 'paid', payment_reference = ?,
+    paid_at = NOW(6), updated_at = NOW(6)
 WHERE company_id = ? AND run_id = ? AND payment_status = 'pending'
 `
 
 type MarkPayrollItemsPaidParams struct {
-	CompanyID uint64 `json:"company_id"`
-	RunID     uint64 `json:"run_id"`
+	PaymentReference sql.NullString `json:"payment_reference"`
+	CompanyID        uint64         `json:"company_id"`
+	RunID            uint64         `json:"run_id"`
 }
 
 func (q *Queries) MarkPayrollItemsPaid(ctx context.Context, arg MarkPayrollItemsPaidParams) error {
-	_, err := q.db.ExecContext(ctx, markPayrollItemsPaid, arg.CompanyID, arg.RunID)
+	_, err := q.db.ExecContext(ctx, markPayrollItemsPaid, arg.PaymentReference, arg.CompanyID, arg.RunID)
 	return err
 }
 
@@ -975,11 +1094,11 @@ func (q *Queries) NextPayrollRunNumber(ctx context.Context, companyID uint64) (i
 	return column_1, err
 }
 
-const setPayrollRunCalculated = `-- name: SetPayrollRunCalculated :exec
+const setPayrollRunCalculated = `-- name: SetPayrollRunCalculated :execresult
 UPDATE payroll_runs
 SET status = 'calculated', employee_count = ?, total_gross = ?, total_taxable = ?,
     total_pensionable = ?, total_deductions = ?, total_net = ?, total_paye = ?,
-    total_pension = ?, total_employer_cost = ?, warnings = ?,
+    total_pension = ?, total_employer_cost = ?, tax_table_id = ?, warnings = ?,
     calculated_at = NOW(6), calculated_by_user_id = ?, updated_at = NOW(6)
 WHERE company_id = ? AND id = ? AND status = 'draft'
 `
@@ -994,14 +1113,15 @@ type SetPayrollRunCalculatedParams struct {
 	TotalPaye          string          `json:"total_paye"`
 	TotalPension       string          `json:"total_pension"`
 	TotalEmployerCost  string          `json:"total_employer_cost"`
+	TaxTableID         sql.NullInt64   `json:"tax_table_id"`
 	Warnings           json.RawMessage `json:"warnings"`
 	CalculatedByUserID sql.NullInt64   `json:"calculated_by_user_id"`
 	CompanyID          uint64          `json:"company_id"`
 	ID                 uint64          `json:"id"`
 }
 
-func (q *Queries) SetPayrollRunCalculated(ctx context.Context, arg SetPayrollRunCalculatedParams) error {
-	_, err := q.db.ExecContext(ctx, setPayrollRunCalculated,
+func (q *Queries) SetPayrollRunCalculated(ctx context.Context, arg SetPayrollRunCalculatedParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, setPayrollRunCalculated,
 		arg.EmployeeCount,
 		arg.TotalGross,
 		arg.TotalTaxable,
@@ -1011,10 +1131,10 @@ func (q *Queries) SetPayrollRunCalculated(ctx context.Context, arg SetPayrollRun
 		arg.TotalPaye,
 		arg.TotalPension,
 		arg.TotalEmployerCost,
+		arg.TaxTableID,
 		arg.Warnings,
 		arg.CalculatedByUserID,
 		arg.CompanyID,
 		arg.ID,
 	)
-	return err
 }

@@ -80,7 +80,7 @@ type siteReportView struct {
 	SafetyIncidents uint32 `json:"safety_incidents"`
 	NextPeriodPlan  any    `json:"next_period_plan"`
 	ProgressPercent any    `json:"progress_percent"`
-	Resolution     any    `json:"resolution"`
+	Resolution      any    `json:"resolution"`
 	AuthorName      string `json:"author_name"`
 	SubmittedAt     any    `json:"submitted_at"`
 	CreatedAt       string `json:"created_at"`
@@ -1317,7 +1317,7 @@ func (h *ProjectsHandler) DeliverSiteRequest(w http.ResponseWriter, r *http.Requ
 // and every request item becomes a stock-in movement in the same transaction.
 func (h *ProjectsHandler) ReceiveSiteRequest(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	scope, project, ok := h.siteProject(w, r, rbac.SiteReportsCreate)
+	scope, project, ok := h.siteProject(w, r, rbac.SitesStoreManage)
 	if !ok {
 		return
 	}
@@ -1400,12 +1400,12 @@ func (h *ProjectsHandler) UpdateSiteRequest(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var body struct {
-		RequestType   string  `json:"request_type"`
-		Priority      string  `json:"priority"`
-		Title         string  `json:"title"`
-		Description   string  `json:"description"`
-		RequiredBy    string  `json:"required_by"`
-		EstimatedCost string  `json:"estimated_cost"`
+		RequestType   string `json:"request_type"`
+		Priority      string `json:"priority"`
+		Title         string `json:"title"`
+		Description   string `json:"description"`
+		RequiredBy    string `json:"required_by"`
+		EstimatedCost string `json:"estimated_cost"`
 		Items         []struct {
 			Description string `json:"description"`
 			Quantity    string `json:"quantity"`
@@ -1667,10 +1667,10 @@ func (h *ProjectsHandler) FulfilSiteRequest(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	res, err := h.q.FulfilSiteRequest(ctx, db.FulfilSiteRequestParams{
-		Resolution:         sql.NullString{String: note, Valid: true},
-		ResolvedByUserID:   sql.NullInt64{Int64: int64(scope.UserID), Valid: true},
-		CompanyID:          scope.CompanyID,
-		PublicID:           siteRequest.PublicID,
+		Resolution:       sql.NullString{String: note, Valid: true},
+		ResolvedByUserID: sql.NullInt64{Int64: int64(scope.UserID), Valid: true},
+		CompanyID:        scope.CompanyID,
+		PublicID:         siteRequest.PublicID,
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "fulfil site request: query failed", "error", err)

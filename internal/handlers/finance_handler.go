@@ -2,9 +2,9 @@ package handlers
 
 import (
 	"context"
-	"fmt"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -854,12 +854,21 @@ func (h *ProjectsHandler) PostJournalEntry(w http.ResponseWriter, r *http.Reques
 		if !debit.Equal(credit) || !debit.IsPositive() {
 			return errf("journal is not balanced")
 		}
-		return q.SetJournalStatus(ctx, db.SetJournalStatusParams{
+		if err := q.SetJournalStatus(ctx, db.SetJournalStatusParams{
 			Status:         "posted",
 			PostedByUserID: sql.NullInt64{Int64: int64(scope.UserID), Valid: true},
 			PostedAt:       sql.NullTime{Time: tenantNow(), Valid: true},
 			CompanyID:      scope.CompanyID, ID: je.ID,
-		})
+		}); err != nil {
+			return err
+		}
+		if je.SourceType.Valid && je.SourceType.String == "posting_event" && je.SourceID.Valid {
+			return q.SetPostingEventStatus(ctx, db.SetPostingEventStatusParams{
+				Status: "posted", JournalEntryID: sql.NullInt64{Int64: int64(je.ID), Valid: true},
+				Error: sql.NullString{}, Column4: "posted", ID: uint64(je.SourceID.Int64),
+			})
+		}
+		return nil
 	})
 	if err != nil {
 		var ue *boqUserError
@@ -1238,12 +1247,12 @@ func (h *ProjectsHandler) CreatePaymentBatch(w http.ResponseWriter, r *http.Requ
 	}
 	type allocation struct {
 		InvoicePublicID string `json:"invoice_public_id"`
-		Amount           string `json:"amount"`
-		WhtAmount        string `json:"wht_amount"`
+		Amount          string `json:"amount"`
+		WhtAmount       string `json:"wht_amount"`
 	}
 	var req struct {
-		BankAccountPublicID string        `json:"bank_account_public_id"`
-		Method              string        `json:"method"`
+		BankAccountPublicID string       `json:"bank_account_public_id"`
+		Method              string       `json:"method"`
 		Allocations         []allocation `json:"allocations"`
 	}
 	if !decodeBody(w, r, &req) {
@@ -1306,10 +1315,10 @@ func (h *ProjectsHandler) CreatePaymentBatch(w http.ResponseWriter, r *http.Requ
 		batchIDInt, _ := batchID.LastInsertId()
 		// Group allocations by supplier_id
 		type payAlloc struct {
-			supplierID     uint64
-			invoiceID      uint64
-			amount         decimal.Decimal
-			whtAmount      decimal.Decimal
+			supplierID uint64
+			invoiceID  uint64
+			amount     decimal.Decimal
+			whtAmount  decimal.Decimal
 		}
 		allocsBySupplier := make(map[uint64][]payAlloc)
 		totalAmount := decimal.Zero
@@ -1405,10 +1414,18 @@ func (h *ProjectsHandler) CreatePaymentBatch(w http.ResponseWriter, r *http.Requ
 	httpx.WriteSuccess(w, http.StatusCreated, map[string]string{"public_id": batchPublicID})
 }
 
-// ReleasePaymentBatch POST /v1/finance/payment-batches/{public_id}/release
-// Moves a draft batch to 'sent' and marks payments as sent. When payments are confirmed,
-// invoices are marked paid via MarkSupplierInvoicePaidIfSettled.
-func (h *ProjectsHandler) ReleasePaymentBatch(w http.ResponseWriter, r *http.Request) {
+func paymentBatchCanBeApproved(batch db.FinancePaymentBatch, userID uint64) bool {
+	return batch.Status == "draft" && batch.PreparedByUserID != userID
+}
+
+func paymentBatchCanBeReleased(batch db.FinancePaymentBatch) bool {
+	return batch.Status == "approved" &&
+		batch.ApprovedByUserID.Valid
+}
+
+// ApprovePaymentBatch POST /v1/finance/payment-batches/{public_id}/approve
+// A payment batch must be approved by someone other than its preparer.
+func (h *ProjectsHandler) ApprovePaymentBatch(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	scope, ok := h.resolveScope(w, r)
 	if !ok {
@@ -1430,54 +1447,150 @@ func (h *ProjectsHandler) ReleasePaymentBatch(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if pb.Status != "draft" {
-		httpx.WriteError(w, http.StatusConflict, "only draft batches can be released")
+		httpx.WriteError(w, http.StatusConflict, "only draft batches can be approved")
 		return
 	}
-	now := tenantNow()
-	if err := h.q.SetPaymentBatchStatus(ctx, db.SetPaymentBatchStatusParams{
-		Status:           "released",
+	if !paymentBatchCanBeApproved(pb, scope.UserID) {
+		httpx.WriteForbidden(w, "approving a payment batch you prepared")
+		return
+	}
+	result, err := h.q.ApprovePaymentBatch(ctx, db.ApprovePaymentBatchParams{
 		ApprovedByUserID: sql.NullInt64{Int64: int64(scope.UserID), Valid: true},
-		ReleasedByUserID: sql.NullInt64{Int64: int64(scope.UserID), Valid: true},
-		ReleasedAt:       sql.NullTime{Time: now, Valid: true},
-		ConfirmedAt:      sql.NullTime{},
 		CompanyID:        scope.CompanyID,
 		ID:               pb.ID,
-	}); err != nil {
+		PreparedByUserID: scope.UserID,
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "payment batch: approval failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		slog.ErrorContext(ctx, "payment batch: approval result failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	if affected != 1 {
+		httpx.WriteError(w, http.StatusConflict, "payment batch is no longer awaiting approval")
+		return
+	}
+	h.auditOf(r, scope, "finance.payment_batch.approve", "payment_batch", r.PathValue("public_id"), nil)
+	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"status": "approved"})
+}
+
+// ReleasePaymentBatch POST /v1/finance/payment-batches/{public_id}/release
+// Only an approved batch can be released.
+func (h *ProjectsHandler) ReleasePaymentBatch(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	idBytes, ok := parsePublicID(w, r.PathValue("public_id"))
+	if !ok {
+		return
+	}
+	pb, err := h.q.GetPaymentBatchByPublicID(ctx, db.GetPaymentBatchByPublicIDParams{
+		CompanyID: scope.CompanyID, PublicID: idBytes,
+	})
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			httpx.WriteNotFound(w, "payment batch")
+			return
+		}
+		httpx.WriteInternalError(w)
+		return
+	}
+	if !paymentBatchCanBeReleased(pb) {
+		httpx.WriteError(w, http.StatusConflict, "only approved payment batches can be released")
+		return
+	}
+	err = db.Transact(ctx, h.sqlDB, func(q *db.Queries) error {
+		result, err := q.ReleaseApprovedPaymentBatch(ctx, db.ReleaseApprovedPaymentBatchParams{
+			ReleasedByUserID: sql.NullInt64{Int64: int64(scope.UserID), Valid: true},
+			ReleasedAt:       sql.NullTime{Time: tenantNow(), Valid: true},
+			CompanyID:        scope.CompanyID,
+			ID:               pb.ID,
+		})
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected != 1 {
+			return errf("payment batch is no longer eligible for release")
+		}
+		payments, err := q.ListPaymentsInBatch(ctx, db.ListPaymentsInBatchParams{
+			CompanyID: scope.CompanyID, BatchID: pb.ID,
+		})
+		if err != nil {
+			return err
+		}
+		bankAccount, err := q.GetBankAccountByID(ctx, db.GetBankAccountByIDParams{
+			CompanyID: scope.CompanyID, ID: pb.BankAccountID,
+		})
+		if err != nil {
+			return err
+		}
+		bankGLAccountID := uint64(0)
+		if bankAccount.GlAccountID.Valid {
+			bankGLAccountID = uint64(bankAccount.GlAccountID.Int64)
+		}
+		postingDate := tenantNow()
+		for _, p := range payments {
+			if err := q.UpdatePaymentStatus(ctx, db.UpdatePaymentStatusParams{
+				Status: "sent", CompanyID: scope.CompanyID, ID: p.ID,
+			}); err != nil {
+				return err
+			}
+			allocs, err := q.ListPaymentAllocations(ctx, db.ListPaymentAllocationsParams{
+				CompanyID: scope.CompanyID, PaymentID: p.ID,
+			})
+			if err != nil {
+				return err
+			}
+			for _, a := range allocs {
+				if a.SupplierInvoiceID.Valid {
+					if err := q.MarkSupplierInvoicePaidIfSettled(ctx, db.MarkSupplierInvoicePaidIfSettledParams{
+						CompanyID: scope.CompanyID, ID: uint64(a.SupplierInvoiceID.Int64),
+					}); err != nil {
+						return err
+					}
+				}
+			}
+			description := "Supplier payment " + pb.BatchNumber + " / " + p.SupplierName
+			if err := enqueueFinancePostingEvent(ctx, q, scope.CompanyID, "supplier_payment_net",
+				"finance_payment", p.ID, decVal(p.AmountNet), postingDate, description,
+				scope.UserID, 0, 0, bankGLAccountID); err != nil {
+				return err
+			}
+			if err := enqueueFinancePostingEvent(ctx, q, scope.CompanyID, "supplier_payment_wht",
+				"finance_payment", p.ID, decVal(p.WhtAmount), postingDate, description,
+				scope.UserID, 0, 0, 0); err != nil {
+				return err
+			}
+			if err := enqueueFinancePostingEvent(ctx, q, scope.CompanyID, "supplier_payment_bank_charge",
+				"finance_payment", p.ID, decVal(p.BankCharges), postingDate, description,
+				scope.UserID, 0, 0, bankGLAccountID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		var ue *boqUserError
+		if errors.As(err, &ue) {
+			httpx.WriteError(w, http.StatusConflict, ue.Error())
+			return
+		}
 		slog.ErrorContext(ctx, "payment batch: release failed", "error", err)
 		httpx.WriteInternalError(w)
 		return
 	}
-	// Mark payments as sent
-	payments, err := h.q.ListPaymentsInBatch(ctx, db.ListPaymentsInBatchParams{
-		CompanyID: scope.CompanyID, BatchID: pb.ID,
-	})
-	if err != nil {
-		slog.ErrorContext(ctx, "payment batch: list payments failed", "error", err)
-		httpx.WriteInternalError(w)
-		return
-	}
-	for _, p := range payments {
-		if err := h.q.UpdatePaymentStatus(ctx, db.UpdatePaymentStatusParams{
-			Status: "sent", CompanyID: scope.CompanyID, ID: p.ID,
-		}); err != nil {
-			slog.ErrorContext(ctx, "payment batch: update payment status failed", "error", err)
-		}
-		allocs, err := h.q.ListPaymentAllocations(ctx, db.ListPaymentAllocationsParams{
-			CompanyID: scope.CompanyID, PaymentID: p.ID,
-		})
-		if err != nil {
-			continue
-		}
-		for _, a := range allocs {
-			if a.SupplierInvoiceID.Valid {
-				if err := h.q.MarkSupplierInvoicePaidIfSettled(ctx, db.MarkSupplierInvoicePaidIfSettledParams{
-					CompanyID: scope.CompanyID, ID: uint64(a.SupplierInvoiceID.Int64),
-				}); err != nil {
-					slog.ErrorContext(ctx, "payment batch: settle invoice failed", "error", err)
-				}
-			}
-		}
-	}
+	h.auditOf(r, scope, "finance.payment_batch.release", "payment_batch", r.PathValue("public_id"), nil)
 	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"status": "released"})
 }
 
@@ -1858,6 +1971,66 @@ func (h *ProjectsHandler) CreateClientInvoice(w http.ResponseWriter, r *http.Req
 	})
 }
 
+// IssueClientInvoice POST /v1/finance/client-invoices/{public_id}/issue
+func (h *ProjectsHandler) IssueClientInvoice(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	idBytes, ok := parsePublicID(w, r.PathValue("public_id"))
+	if !ok {
+		return
+	}
+	invoice, err := h.q.GetClientInvoiceByPublicID(ctx, db.GetClientInvoiceByPublicIDParams{
+		CompanyID: scope.CompanyID, PublicID: idBytes,
+	})
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			httpx.WriteNotFound(w, "client invoice")
+			return
+		}
+		slog.ErrorContext(ctx, "client invoice: load for issue failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	err = db.Transact(ctx, h.sqlDB, func(q *db.Queries) error {
+		result, err := q.IssueClientInvoice(ctx, db.IssueClientInvoiceParams{
+			CompanyID: scope.CompanyID, ID: invoice.ID,
+		})
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected != 1 {
+			return errf("only a draft invoice can be issued")
+		}
+		description := "Client invoice " + invoice.InvoiceNumber
+		if err := enqueueFinancePostingEvent(ctx, q, scope.CompanyID, "client_invoice_revenue",
+			"client_invoice", invoice.ID, decVal(invoice.Subtotal), invoice.InvoiceDate,
+			description, scope.UserID, invoice.ProjectID, 0, 0); err != nil {
+			return err
+		}
+		return enqueueFinancePostingEvent(ctx, q, scope.CompanyID, "client_invoice_output_vat",
+			"client_invoice", invoice.ID, decVal(invoice.VatAmount), invoice.InvoiceDate,
+			description, scope.UserID, invoice.ProjectID, 0, 0)
+	})
+	if err != nil {
+		var userErr *boqUserError
+		if errors.As(err, &userErr) {
+			httpx.WriteError(w, http.StatusConflict, userErr.Error())
+			return
+		}
+		slog.ErrorContext(ctx, "client invoice: issue failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"status": "issued"})
+}
+
 // --- Client receipts ---------------------------------------------------------------
 
 // ListClientReceipts GET /v1/finance/receipts?client_id=
@@ -1999,6 +2172,7 @@ func (h *ProjectsHandler) CreateClientReceipt(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var bankAccountID sql.NullInt64
+	var bankGLAccountID uint64
 	if raw := strings.TrimSpace(req.BankAccountID); raw != "" {
 		baBytes, ok := parsePublicIDValue(raw)
 		if !ok {
@@ -2013,6 +2187,9 @@ func (h *ProjectsHandler) CreateClientReceipt(w http.ResponseWriter, r *http.Req
 			return
 		}
 		bankAccountID = sql.NullInt64{Int64: int64(ba.ID), Valid: true}
+		if ba.GlAccountID.Valid {
+			bankGLAccountID = uint64(ba.GlAccountID.Int64)
+		}
 	}
 	number := strings.TrimSpace(req.ReceiptNumber)
 	if number == "" {
@@ -2024,16 +2201,44 @@ func (h *ProjectsHandler) CreateClientReceipt(w http.ResponseWriter, r *http.Req
 		}
 	}
 	buf, _ := db.NewPublicID()
-	if _, err := h.q.CreateClientReceipt(ctx, db.CreateClientReceiptParams{
-		PublicID: buf, CompanyID: scope.CompanyID, ClientID: client.ID,
-		ProjectID: projectID, ReceiptNumber: number, ReceiptDate: receiptDate,
-		Method: method, Reference: ns(req.Reference),
-		Amount: moneyStr(amount), WhtWithheld: moneyStr(wht),
-		BankAccountID: bankAccountID, Status: "confirmed",
-		CreatedByUserID: scope.UserID,
-	}); err != nil {
+	var receiptID uint64
+	err = db.Transact(ctx, h.sqlDB, func(q *db.Queries) error {
+		result, err := q.CreateClientReceipt(ctx, db.CreateClientReceiptParams{
+			PublicID: buf, CompanyID: scope.CompanyID, ClientID: client.ID,
+			ProjectID: projectID, ReceiptNumber: number, ReceiptDate: receiptDate,
+			Method: method, Reference: ns(req.Reference),
+			Amount: moneyStr(amount), WhtWithheld: moneyStr(wht),
+			BankAccountID: bankAccountID, Status: "confirmed",
+			CreatedByUserID: scope.UserID,
+		})
+		if err != nil {
+			return err
+		}
+		receiptID, err = insertID(result)
+		if err != nil {
+			return err
+		}
+		projectIDValue := uint64(0)
+		if projectID.Valid {
+			projectIDValue = uint64(projectID.Int64)
+		}
+		description := "Client receipt " + number
+		if err := enqueueFinancePostingEvent(ctx, q, scope.CompanyID, "client_receipt_apply",
+			"client_receipt", receiptID, amount.Sub(wht), receiptDate, description,
+			scope.UserID, projectIDValue, bankGLAccountID, 0); err != nil {
+			return err
+		}
+		return enqueueFinancePostingEvent(ctx, q, scope.CompanyID, "client_receipt_wht",
+			"client_receipt", receiptID, wht, receiptDate, description,
+			scope.UserID, projectIDValue, 0, 0)
+	})
+	if err != nil {
 		slog.ErrorContext(ctx, "receipt: create failed", "error", err)
-		httpx.WriteError(w, http.StatusConflict, "a receipt with that number already exists")
+		if isDuplicateKey(err) {
+			httpx.WriteError(w, http.StatusConflict, "a receipt with that number already exists")
+		} else {
+			httpx.WriteInternalError(w)
+		}
 		return
 	}
 	httpx.WriteSuccess(w, http.StatusCreated, map[string]string{

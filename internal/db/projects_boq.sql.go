@@ -59,7 +59,7 @@ func (q *Queries) CountBoqsForProjectExcluding(ctx context.Context, arg CountBoq
 const countDraftRevisionsForBoq = `-- name: CountDraftRevisionsForBoq :one
 SELECT COUNT(*) AS total FROM boq_revisions
 WHERE company_id = ? AND boq_id = ?
-  AND status = 'draft'
+  AND status IN ('draft','pending_approval','rejected')
 `
 
 type CountDraftRevisionsForBoqParams struct {
@@ -213,11 +213,11 @@ func (q *Queries) CreateBoqItemResource(ctx context.Context, arg CreateBoqItemRe
 const createBoqRevision = `-- name: CreateBoqRevision :execresult
 
 INSERT INTO boq_revisions (public_id, company_id, boq_id, revision_number, status,
-  reason, variation_reference, effective_date,
+  reason, variation_reference, effective_date, schedule_impact_days,
   markup_percent, contingency_percent, vat_percent, created_by_user_id)
 VALUES (?, ?, ?,
   ?, ?, ?,
-  ?, ?,
+  ?, ?, ?,
   ?, ?, ?,
   ?)
 `
@@ -231,6 +231,7 @@ type CreateBoqRevisionParams struct {
 	Reason             sql.NullString `json:"reason"`
 	VariationReference sql.NullString `json:"variation_reference"`
 	EffectiveDate      sql.NullTime   `json:"effective_date"`
+	ScheduleImpactDays int32          `json:"schedule_impact_days"`
 	MarkupPercent      string         `json:"markup_percent"`
 	ContingencyPercent string         `json:"contingency_percent"`
 	VatPercent         string         `json:"vat_percent"`
@@ -248,6 +249,7 @@ func (q *Queries) CreateBoqRevision(ctx context.Context, arg CreateBoqRevisionPa
 		arg.Reason,
 		arg.VariationReference,
 		arg.EffectiveDate,
+		arg.ScheduleImpactDays,
 		arg.MarkupPercent,
 		arg.ContingencyPercent,
 		arg.VatPercent,
@@ -489,7 +491,7 @@ func (q *Queries) GetBoqItemByKey(ctx context.Context, arg GetBoqItemByKeyParams
 }
 
 const getBoqRevision = `-- name: GetBoqRevision :one
-SELECT id, public_id, company_id, boq_id, revision_number, status, reason, variation_reference, effective_date, subtotal, markup_percent, markup_amount, contingency_percent, contingency_amount, total_excl_vat, vat_percent, vat_amount, total_incl_vat, approval_request_id, approved_by_user_id, approved_at, created_by_user_id, created_at, updated_at FROM boq_revisions
+SELECT id, public_id, company_id, boq_id, revision_number, status, reason, variation_reference, effective_date, subtotal, markup_percent, markup_amount, contingency_percent, contingency_amount, total_excl_vat, vat_percent, vat_amount, total_incl_vat, approval_request_id, approved_by_user_id, approved_at, created_by_user_id, created_at, updated_at, cost_impact, schedule_impact_days FROM boq_revisions
 WHERE company_id = ? AND id = ?
 `
 
@@ -526,12 +528,14 @@ func (q *Queries) GetBoqRevision(ctx context.Context, arg GetBoqRevisionParams) 
 		&i.CreatedByUserID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CostImpact,
+		&i.ScheduleImpactDays,
 	)
 	return i, err
 }
 
 const getBoqRevisionByPublicID = `-- name: GetBoqRevisionByPublicID :one
-SELECT id, public_id, company_id, boq_id, revision_number, status, reason, variation_reference, effective_date, subtotal, markup_percent, markup_amount, contingency_percent, contingency_amount, total_excl_vat, vat_percent, vat_amount, total_incl_vat, approval_request_id, approved_by_user_id, approved_at, created_by_user_id, created_at, updated_at FROM boq_revisions
+SELECT id, public_id, company_id, boq_id, revision_number, status, reason, variation_reference, effective_date, subtotal, markup_percent, markup_amount, contingency_percent, contingency_amount, total_excl_vat, vat_percent, vat_amount, total_incl_vat, approval_request_id, approved_by_user_id, approved_at, created_by_user_id, created_at, updated_at, cost_impact, schedule_impact_days FROM boq_revisions
 WHERE company_id = ? AND public_id = ?
 `
 
@@ -568,6 +572,8 @@ func (q *Queries) GetBoqRevisionByPublicID(ctx context.Context, arg GetBoqRevisi
 		&i.CreatedByUserID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CostImpact,
+		&i.ScheduleImpactDays,
 	)
 	return i, err
 }
@@ -785,7 +791,7 @@ func (q *Queries) ListBoqResourcesForRevision(ctx context.Context, arg ListBoqRe
 }
 
 const listBoqRevisions = `-- name: ListBoqRevisions :many
-SELECT br.id, br.public_id, br.company_id, br.boq_id, br.revision_number, br.status, br.reason, br.variation_reference, br.effective_date, br.subtotal, br.markup_percent, br.markup_amount, br.contingency_percent, br.contingency_amount, br.total_excl_vat, br.vat_percent, br.vat_amount, br.total_incl_vat, br.approval_request_id, br.approved_by_user_id, br.approved_at, br.created_by_user_id, br.created_at, br.updated_at
+SELECT br.id, br.public_id, br.company_id, br.boq_id, br.revision_number, br.status, br.reason, br.variation_reference, br.effective_date, br.subtotal, br.markup_percent, br.markup_amount, br.contingency_percent, br.contingency_amount, br.total_excl_vat, br.vat_percent, br.vat_amount, br.total_incl_vat, br.approval_request_id, br.approved_by_user_id, br.approved_at, br.created_by_user_id, br.created_at, br.updated_at, br.cost_impact, br.schedule_impact_days
 FROM boq_revisions br
 WHERE br.company_id = ? AND br.boq_id = ?
 ORDER BY br.revision_number DESC
@@ -830,6 +836,8 @@ func (q *Queries) ListBoqRevisions(ctx context.Context, arg ListBoqRevisionsPara
 			&i.CreatedByUserID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CostImpact,
+			&i.ScheduleImpactDays,
 		); err != nil {
 			return nil, err
 		}
@@ -1001,6 +1009,24 @@ type SetBoqRevisionApprovalRequestParams struct {
 
 func (q *Queries) SetBoqRevisionApprovalRequest(ctx context.Context, arg SetBoqRevisionApprovalRequestParams) error {
 	_, err := q.db.ExecContext(ctx, setBoqRevisionApprovalRequest, arg.ApprovalRequestID, arg.CompanyID, arg.ID)
+	return err
+}
+
+const setBoqRevisionCostImpact = `-- name: SetBoqRevisionCostImpact :exec
+UPDATE boq_revisions
+SET cost_impact = ?, updated_at = NOW(6)
+WHERE company_id = ? AND id = ?
+  AND status IN ('draft','rejected')
+`
+
+type SetBoqRevisionCostImpactParams struct {
+	CostImpact sql.NullString `json:"cost_impact"`
+	CompanyID  uint64         `json:"company_id"`
+	ID         uint64         `json:"id"`
+}
+
+func (q *Queries) SetBoqRevisionCostImpact(ctx context.Context, arg SetBoqRevisionCostImpactParams) error {
+	_, err := q.db.ExecContext(ctx, setBoqRevisionCostImpact, arg.CostImpact, arg.CompanyID, arg.ID)
 	return err
 }
 

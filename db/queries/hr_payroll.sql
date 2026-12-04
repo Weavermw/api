@@ -7,19 +7,30 @@ INSERT INTO payroll_runs (public_id, company_id, run_number, pay_group_id, run_t
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?);
 
 -- name: GetPayrollRun :one
-SELECT r.*, g.name AS pay_group_name, g.frequency AS pay_group_frequency
+SELECT r.*, g.name AS pay_group_name, g.frequency AS pay_group_frequency,
+       g.public_id AS pay_group_public_id
 FROM payroll_runs r
 JOIN pay_groups g ON g.company_id = r.company_id AND g.id = r.pay_group_id
 WHERE r.company_id = ? AND r.id = ?;
 
 -- name: GetPayrollRunByPublicID :one
-SELECT r.*, g.name AS pay_group_name, g.frequency AS pay_group_frequency
+SELECT r.*, g.name AS pay_group_name, g.frequency AS pay_group_frequency,
+       g.public_id AS pay_group_public_id
 FROM payroll_runs r
 JOIN pay_groups g ON g.company_id = r.company_id AND g.id = r.pay_group_id
 WHERE r.company_id = ? AND r.public_id = ?;
 
+-- name: LockPayrollRunForUpdate :one
+SELECT r.*, g.name AS pay_group_name, g.frequency AS pay_group_frequency,
+       g.public_id AS pay_group_public_id
+FROM payroll_runs r
+JOIN pay_groups g ON g.company_id = r.company_id AND g.id = r.pay_group_id
+WHERE r.company_id = ? AND r.id = ?
+FOR UPDATE;
+
 -- name: ListPayrollRuns :many
-SELECT r.*, g.name AS pay_group_name
+SELECT r.*, g.name AS pay_group_name, g.frequency AS pay_group_frequency,
+       g.public_id AS pay_group_public_id
 FROM payroll_runs r
 JOIN pay_groups g ON g.company_id = r.company_id AND g.id = r.pay_group_id
 WHERE r.company_id = ?
@@ -37,7 +48,9 @@ SELECT COALESCE(MAX(id), 0) + 1 FROM payroll_runs WHERE company_id = ?;
 -- name: ListActivePaySetupsForGroup :many
 SELECT ps.*, e.first_name, e.last_name, e.employee_number,
        BIN_TO_UUID(e.public_id) AS employee_public_id,
-       c.id AS contract_row_id, c.contract_number
+       c.id AS contract_row_id, c.contract_number,
+       c.work_week_days AS contract_work_week_days,
+       c.standard_daily_hours AS contract_standard_daily_hours
 FROM employee_pay_setups ps
 JOIN employees e ON e.company_id = ps.company_id AND e.id = ps.employee_id
 LEFT JOIN employment_contracts c ON c.company_id = ps.company_id AND c.id = ps.contract_id
@@ -79,9 +92,10 @@ ORDER BY effective_from DESC LIMIT 1;
 -- name: InsertPayrollRunItem :execresult
 INSERT INTO payroll_run_items (public_id, company_id, run_id, employee_id, pay_setup_id,
   contract_id, pay_basis, pay_frequency, base_rate, days_worked, days_paid,
-  gross_pay, taxable_pay, pensionable_pay, paye, employee_pension, other_deductions,
-  net_pay, employer_pension, employer_other_cost, total_employer_cost, calc_details)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+  hours_worked, hours_paid, gross_pay, taxable_pay, pensionable_pay, paye,
+  employee_pension, other_deductions, net_pay, employer_pension, employer_other_cost,
+  total_employer_cost, calc_details)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: InsertPayrollItemLine :exec
 INSERT INTO payroll_item_lines (public_id, company_id, run_item_id, pay_component_id,
@@ -102,11 +116,11 @@ FROM payroll_item_lines l
 WHERE l.company_id = ? AND l.run_item_id = ?
 ORDER BY l.sort_order, l.id;
 
--- name: SetPayrollRunCalculated :exec
+-- name: SetPayrollRunCalculated :execresult
 UPDATE payroll_runs
 SET status = 'calculated', employee_count = ?, total_gross = ?, total_taxable = ?,
     total_pensionable = ?, total_deductions = ?, total_net = ?, total_paye = ?,
-    total_pension = ?, total_employer_cost = ?, warnings = ?,
+    total_pension = ?, total_employer_cost = ?, tax_table_id = ?, warnings = ?,
     calculated_at = NOW(6), calculated_by_user_id = ?, updated_at = NOW(6)
 WHERE company_id = ? AND id = ? AND status = 'draft';
 
@@ -122,7 +136,8 @@ WHERE company_id = ? AND id = ? AND status = 'approved';
 
 -- name: MarkPayrollItemsPaid :exec
 UPDATE payroll_run_items
-SET payment_status = 'paid', paid_at = NOW(6), updated_at = NOW(6)
+SET payment_status = 'paid', payment_reference = sqlc.narg('payment_reference'),
+    paid_at = NOW(6), updated_at = NOW(6)
 WHERE company_id = ? AND run_id = ? AND payment_status = 'pending';
 
 -- name: CancelPayrollRun :execresult

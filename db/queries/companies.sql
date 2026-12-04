@@ -114,6 +114,9 @@ WHERE cm.user_id = ? AND cm.status = 'active' AND c.deleted_at IS NULL;
 -- name: GetPlanByCode :one
 SELECT * FROM plans WHERE code = ?;
 
+-- name: GetPlanByCodeForUpdate :one
+SELECT * FROM plans WHERE code = ? FOR UPDATE;
+
 -- name: GetPlanByID :one
 SELECT * FROM plans WHERE id = ?;
 
@@ -133,7 +136,8 @@ SELECT s.*, p.public_id AS plan_public_id, p.code AS plan_code, p.name AS plan_n
        p.price_mwk AS plan_price_mwk, p.billing_interval AS plan_billing_interval,
        p.max_users AS plan_max_users, p.max_projects AS plan_max_projects,
        p.max_storage_mb AS plan_max_storage_mb, p.max_file_size_mb AS plan_max_file_size_mb,
-       p.features AS plan_features, p.prepaid_discounts AS plan_prepaid_discounts
+       p.features AS plan_features, p.prepaid_discounts AS plan_prepaid_discounts,
+       p.pricing_version AS plan_pricing_version
 FROM subscriptions s
 JOIN plans p ON p.id = s.plan_id
 WHERE s.company_id = ?;
@@ -157,9 +161,9 @@ UPDATE subscriptions SET status = 'cancelled', cancelled_at = NOW(6) WHERE id = 
 
 -- name: CreateSubscriptionPayment :execresult
 INSERT INTO subscription_payments
-  (public_id, company_id, subscription_id, plan_id, term_months,
-   gross_mwk, discount_mwk, amount_mwk, status, period_start, period_end, recorded_by, notes)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?);
+  (public_id, company_id, subscription_id, plan_id, pricing_version, term_months,
+   gross_mwk, discount_mwk, credit_mwk, amount_mwk, status, period_start, period_end, recorded_by, notes)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?);
 
 -- name: GetSubscriptionPayment :one
 SELECT * FROM subscription_payments WHERE public_id = ?;
@@ -168,15 +172,26 @@ SELECT * FROM subscription_payments WHERE public_id = ?;
 SELECT * FROM subscription_payments WHERE id = ?;
 
 -- name: ListSubscriptionPayments :many
-SELECT sp.*, p.code AS plan_code, p.name AS plan_name
+SELECT sp.*, p.code AS plan_code, p.name AS plan_name,
+       COALESCE(si.invoice_number, '') AS invoice_number,
+       COALESCE(BIN_TO_UUID(si.public_id), '') AS invoice_public_id
 FROM subscription_payments sp
 JOIN plans p ON p.id = sp.plan_id
+LEFT JOIN subscription_invoices si ON si.subscription_payment_id = sp.id
 WHERE sp.company_id = ?
 ORDER BY sp.created_at DESC
 LIMIT ? OFFSET ?;
 
 -- name: CountSubscriptionPayments :one
 SELECT COUNT(*) AS total FROM subscription_payments WHERE company_id = ?;
+
+-- name: CountPendingSubscriptionPayments :one
+SELECT COUNT(*) AS total FROM subscription_payments WHERE company_id = ? AND status = 'pending';
+
+-- name: SubmitSubscriptionPaymentDetails :execresult
+UPDATE subscription_payments
+SET method = ?, reference = ?, notes = COALESCE(?, notes), updated_at = NOW(6)
+WHERE id = ? AND company_id = ? AND status = 'pending';
 
 -- name: ConfirmSubscriptionPayment :execresult
 UPDATE subscription_payments
@@ -186,6 +201,12 @@ WHERE id = ? AND status = 'pending';
 
 -- name: FailSubscriptionPayment :exec
 UPDATE subscription_payments SET status = 'failed' WHERE id = ? AND status = 'pending';
+
+-- name: CancelSubscriptionPayment :execresult
+UPDATE subscription_payments SET status = 'cancelled' WHERE id = ? AND status = 'pending';
+
+-- name: SetSubscriptionCredit :exec
+UPDATE subscriptions SET credit_mwk = ? WHERE id = ?;
 
 -- Subscription events ---------------------------------------------------------
 
@@ -220,7 +241,22 @@ VALUES (?, ?, ?)
 ON DUPLICATE KEY UPDATE `value` = VALUES(`value`), updated_by = VALUES(updated_by);
 
 -- name: UpdatePlanPricing :exec
-UPDATE plans SET price_mwk = ?, prepaid_discounts = ?, is_active = ? WHERE code = ?;
+UPDATE plans
+SET price_mwk = ?, prepaid_discounts = ?, pricing_version = ?, is_active = ?
+WHERE code = ?;
+
+-- name: CreatePlanPricingVersion :exec
+INSERT INTO plan_pricing_versions
+  (plan_id, version_no, price_mwk, prepaid_discounts, effective_at, created_by)
+VALUES (?, ?, ?, ?, NOW(6), ?);
+
+-- name: ListPlanPricingVersions :many
+SELECT ppv.version_no, ppv.price_mwk, ppv.prepaid_discounts, ppv.effective_at,
+       ppv.created_by, ppv.created_at
+FROM plan_pricing_versions ppv
+JOIN plans p ON p.id = ppv.plan_id
+WHERE p.code = ?
+ORDER BY ppv.version_no DESC;
 
 -- name: CreatePlan :execresult
 INSERT INTO plans (public_id, code, name, description, price_mwk, billing_interval,
@@ -237,14 +273,16 @@ WHERE id = ? AND status = 'pending';
 SELECT * FROM subscription_payments WHERE gateway_ref = ?;
 
 -- name: ListAllSubscriptionPayments :many
-SELECT sp.public_id, sp.term_months, sp.gross_mwk, sp.discount_mwk, sp.amount_mwk,
+SELECT sp.public_id, sp.pricing_version, sp.term_months, sp.gross_mwk, sp.discount_mwk, sp.amount_mwk,
        sp.currency, sp.status, sp.method, sp.reference, sp.period_start, sp.period_end,
        sp.created_at, sp.confirmed_at,
        c.name AS company_name, c.public_id AS company_public_id,
-       p.name AS plan_name, p.code AS plan_code
+       p.name AS plan_name, p.code AS plan_code,
+       inv.invoice_number, inv.public_id AS invoice_public_id
 FROM subscription_payments sp
 JOIN companies c ON c.id = sp.company_id
 JOIN plans p ON p.id = sp.plan_id
+LEFT JOIN subscription_invoices inv ON inv.subscription_payment_id = sp.id
 ORDER BY sp.created_at DESC
 LIMIT ? OFFSET ?;
 
@@ -284,3 +322,31 @@ SELECT COUNT(*) FROM subscriptions;
 
 -- name: GetPlanIDByCode :one
 SELECT id FROM plans WHERE code = ?;
+
+-- Subscription invoices --------------------------------------------------------
+
+-- name: CountCompanySubscriptionInvoices :one
+SELECT COUNT(*) FROM subscription_invoices WHERE company_id = ?;
+
+-- name: CreateSubscriptionInvoice :execresult
+INSERT INTO subscription_invoices
+  (public_id, company_id, subscription_payment_id, invoice_number, plan_name,
+   term_months, gross_mwk, discount_mwk, credit_mwk, amount_mwk, currency,
+   period_start, period_end, method, reference, issued_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(6));
+
+-- name: GetSubscriptionInvoiceByPayment :one
+SELECT * FROM subscription_invoices WHERE subscription_payment_id = ?;
+
+-- name: GetSubscriptionInvoiceByPublicID :one
+SELECT * FROM subscription_invoices
+WHERE public_id = ? AND company_id = ?;
+
+-- name: ListSubscriptionInvoices :many
+SELECT * FROM subscription_invoices
+WHERE company_id = ?
+ORDER BY issued_at DESC
+LIMIT ? OFFSET ?;
+
+-- name: CountSubscriptionInvoices :one
+SELECT COUNT(*) FROM subscription_invoices WHERE company_id = ?;

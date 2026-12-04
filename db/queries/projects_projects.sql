@@ -11,7 +11,10 @@ WHERE p.company_id = sqlc.arg('company_id')
        OR EXISTS (SELECT 1 FROM project_members pm
                   WHERE pm.company_id = p.company_id AND pm.project_id = p.id
                     AND pm.user_id = sqlc.arg('user_id')
-                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE())))
+                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE()))
+       OR EXISTS (SELECT 1 FROM site_staff_assignments ssa
+                  WHERE ssa.company_id = p.company_id AND ssa.project_id = p.id
+                    AND ssa.user_id = sqlc.arg('user_id')))
   AND (sqlc.narg('status') IS NULL OR p.status = sqlc.narg('status'))
   AND (sqlc.narg('client_id') IS NULL OR p.client_id = sqlc.narg('client_id'))
   AND (sqlc.narg('search') IS NULL
@@ -29,7 +32,10 @@ WHERE p.company_id = sqlc.arg('company_id')
        OR EXISTS (SELECT 1 FROM project_members pm
                   WHERE pm.company_id = p.company_id AND pm.project_id = p.id
                     AND pm.user_id = sqlc.arg('user_id')
-                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE())))
+                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE()))
+       OR EXISTS (SELECT 1 FROM site_staff_assignments ssa
+                  WHERE ssa.company_id = p.company_id AND ssa.project_id = p.id
+                    AND ssa.user_id = sqlc.arg('user_id')))
   AND (sqlc.narg('status') IS NULL OR p.status = sqlc.narg('status'))
   AND (sqlc.narg('client_id') IS NULL OR p.client_id = sqlc.narg('client_id'))
   AND (sqlc.narg('search') IS NULL
@@ -69,7 +75,10 @@ WHERE p.company_id = sqlc.arg('company_id')
        OR EXISTS (SELECT 1 FROM project_members pm
                   WHERE pm.company_id = p.company_id AND pm.project_id = p.id
                     AND pm.user_id = sqlc.arg('user_id')
-                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE())));
+                    AND (pm.end_date IS NULL OR pm.end_date >= CURDATE()))
+       OR EXISTS (SELECT 1 FROM site_staff_assignments ssa
+                  WHERE ssa.company_id = p.company_id AND ssa.project_id = p.id
+                    AND ssa.user_id = sqlc.arg('user_id')));
 
 -- name: GetProjectByNumber :one
 SELECT * FROM projects
@@ -118,6 +127,16 @@ WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id') AND deleted_at
 UPDATE projects
 SET contract_sum = ?, updated_at = NOW(6)
 WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id') AND deleted_at IS NULL;
+
+-- name: ApplyBoqRevisionScheduleImpact :execresult
+UPDATE projects
+SET planned_end_date = DATE_ADD(planned_end_date, INTERVAL CAST(sqlc.arg('days') AS SIGNED) DAY),
+    updated_at = NOW(6)
+WHERE company_id = sqlc.arg('company_id')
+  AND id = sqlc.arg('id')
+  AND deleted_at IS NULL
+  AND planned_end_date IS NOT NULL
+  AND DATE_ADD(planned_end_date, INTERVAL CAST(sqlc.arg('days') AS SIGNED) DAY) >= COALESCE(start_date, '1000-01-01');
 
 -- name: SoftDeleteProject :exec
 UPDATE projects SET deleted_at = NOW(6), updated_at = NOW(6)

@@ -10,14 +10,22 @@ import (
 
 	"github.com/konzani/buildflow/internal/db"
 	"github.com/konzani/buildflow/internal/httpx"
+	"github.com/konzani/buildflow/internal/rbac"
 )
 
 // Site store: a per-site stock ledger. The clerk records stock-in (deliveries
 // into the site store) and stock-out (issues to gangs/work fronts); balances
 // are derived from the ledger, never stored.
 //
-// Permissions mirror site attendance: reads need sites.view, writes need
-// sites.reports.create - the same field record-keeping permission.
+// Reads need sites.view; stock movements use sites.store.manage.
+
+func (h *ProjectsHandler) siteStoreRecorder(w http.ResponseWriter, r *http.Request) bool {
+	if h.callerHas(r.Context(), rbac.SitesStoreManage) {
+		return true
+	}
+	httpx.WriteForbidden(w, rbac.SitesStoreManage)
+	return false
+}
 
 func sqlDecimal(v any) string {
 	switch t := v.(type) {
@@ -44,7 +52,7 @@ func sqlDateString(v any) string {
 func (h *ProjectsHandler) CreateSiteStoreMovement(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	scope, project, ok := h.siteAttendanceScope(w, r)
-	if !ok || !h.siteAttendanceRecorder(w, r) {
+	if !ok || !h.siteStoreRecorder(w, r) {
 		return
 	}
 	var body struct {
@@ -250,7 +258,7 @@ func (h *ProjectsHandler) ListSiteStoreStock(w http.ResponseWriter, r *http.Requ
 func (h *ProjectsHandler) DeleteSiteStoreMovement(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	scope, project, ok := h.siteAttendanceScope(w, r)
-	if !ok || !h.siteAttendanceRecorder(w, r) {
+	if !ok || !h.siteStoreRecorder(w, r) {
 		return
 	}
 	idBytes, ok := parsePublicID(w, r.PathValue("movement_public_id"))

@@ -122,8 +122,8 @@ func poDetailToView(row db.GetPurchaseOrderDetailRow, lines []poLineView) poView
 		Subtotal:         row.Subtotal, DiscountAmount: row.DiscountAmount, VatAmount: row.VatAmount,
 		TotalAmount: row.TotalAmount, TotalAmountBase: row.TotalAmountBase,
 		TermsAndConditions: nullStr(row.TermsAndConditions), Notes: nullStr(row.Notes),
-		VatInclusive:     row.VatInclusive,
-		Status: row.Status, ApprovalRequestID: nullInt(row.ApprovalRequestID),
+		VatInclusive: row.VatInclusive,
+		Status:       row.Status, ApprovalRequestID: nullInt(row.ApprovalRequestID),
 		IssuedAt: nullDate(row.IssuedAt), SupplierAcknowledgedAt: nullDate(row.SupplierAcknowledgedAt),
 		CancelledReason: nullStr(row.CancelledReason),
 		Lines:           lines,
@@ -147,8 +147,8 @@ func poListToView(row db.ListPurchaseOrdersRow) poView {
 		Subtotal:         row.Subtotal, DiscountAmount: row.DiscountAmount, VatAmount: row.VatAmount,
 		TotalAmount: row.TotalAmount, TotalAmountBase: row.TotalAmountBase,
 		TermsAndConditions: nullStr(row.TermsAndConditions), Notes: nullStr(row.Notes),
-		VatInclusive:     row.VatInclusive,
-		Status: row.Status, ApprovalRequestID: nullInt(row.ApprovalRequestID),
+		VatInclusive: row.VatInclusive,
+		Status:       row.Status, ApprovalRequestID: nullInt(row.ApprovalRequestID),
 		IssuedAt: nullDate(row.IssuedAt), SupplierAcknowledgedAt: nullDate(row.SupplierAcknowledgedAt),
 		CancelledReason: nullStr(row.CancelledReason), LineCount: row.LineCount,
 		CreatedAt: row.CreatedAt.Format("2006-01-02 15:04:05"),
@@ -589,6 +589,10 @@ func (h *ProjectsHandler) CreatePurchaseOrder(w http.ResponseWriter, r *http.Req
 			httpx.WriteBadRequest(w, "that quotation belongs to another supplier")
 			return
 		}
+		if rfqID.Valid && rfqID.Int64 != int64(quotation.RfqID) {
+			httpx.WriteBadRequest(w, "that quotation belongs to another RFQ")
+			return
+		}
 		quotationID = sql.NullInt64{Int64: int64(quotation.ID), Valid: true}
 		currency = quotation.Currency
 		if v := decVal(quotation.ExchangeRate); v.IsPositive() {
@@ -619,6 +623,84 @@ func (h *ProjectsHandler) CreatePurchaseOrder(w http.ResponseWriter, r *http.Req
 		if !projectID.Valid {
 			projectID = pr.ProjectID
 		}
+	}
+	if rfqID.Valid {
+		rfq, err := h.q.GetRfq(ctx, db.GetRfqParams{
+			CompanyID: scope.CompanyID, ID: uint64(rfqID.Int64),
+		})
+		if err != nil {
+			slog.ErrorContext(ctx, "create purchase order: load RFQ failed", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		}
+		if rfq.ProjectID.Valid {
+			if projectID.Valid && projectID.Int64 != rfq.ProjectID.Int64 {
+				httpx.WriteBadRequest(w, "purchase order project does not match the RFQ")
+				return
+			}
+			projectID = rfq.ProjectID
+		}
+		if rfq.RequisitionID.Valid {
+			if requisitionID.Valid && requisitionID.Int64 != rfq.RequisitionID.Int64 {
+				httpx.WriteBadRequest(w, "purchase order requisition does not match the RFQ")
+				return
+			}
+			requisitionID = rfq.RequisitionID
+		}
+		if rfq.DeliverySiteID.Valid {
+			if siteID.Valid && siteID.Int64 != rfq.DeliverySiteID.Int64 {
+				httpx.WriteBadRequest(w, "purchase order delivery site does not match the RFQ")
+				return
+			}
+			siteID = rfq.DeliverySiteID
+		}
+	}
+	if requisitionID.Valid {
+		pr, err := h.q.GetPurchaseRequisition(ctx, db.GetPurchaseRequisitionParams{
+			CompanyID: scope.CompanyID, ID: uint64(requisitionID.Int64),
+		})
+		if err != nil {
+			slog.ErrorContext(ctx, "create purchase order: load requisition failed", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		}
+		if pr.ProjectID.Valid {
+			if projectID.Valid && projectID.Int64 != pr.ProjectID.Int64 {
+				httpx.WriteBadRequest(w, "purchase order project does not match the requisition")
+				return
+			}
+			projectID = pr.ProjectID
+		}
+		if pr.SiteID.Valid {
+			if siteID.Valid && siteID.Int64 != pr.SiteID.Int64 {
+				httpx.WriteBadRequest(w, "purchase order delivery site does not match the requisition")
+				return
+			}
+			siteID = pr.SiteID
+		}
+	}
+	if siteID.Valid {
+		site, err := h.q.GetProjectSite(ctx, db.GetProjectSiteParams{
+			CompanyID: scope.CompanyID, ID: uint64(siteID.Int64),
+		})
+		if err != nil {
+			slog.ErrorContext(ctx, "create purchase order: load delivery site failed", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		}
+		if projectID.Valid && uint64(projectID.Int64) != site.ProjectID {
+			httpx.WriteBadRequest(w, "purchase order delivery site does not match the project")
+			return
+		}
+		if !projectID.Valid {
+			if !h.canSeeProject(ctx, w, scope, site.ProjectID) {
+				return
+			}
+			projectID = sql.NullInt64{Int64: int64(site.ProjectID), Valid: true}
+		}
+	}
+	if projectID.Valid && !h.canSeeProject(ctx, w, scope, uint64(projectID.Int64)) {
+		return
 	}
 
 	var newID uint64
@@ -715,7 +797,7 @@ func (h *ProjectsHandler) CreatePurchaseOrder(w http.ResponseWriter, r *http.Req
 			PaymentTermsDays:   paymentTermsDays,
 			TermsAndConditions: nullIfBlank(stringValue(req.TermsAndConditions)),
 			Notes:              nullIfBlank(stringValue(req.Notes)), CreatedByUserID: scope.UserID,
-			VatInclusive:       req.VatInclusive,
+			VatInclusive: req.VatInclusive,
 		})
 		if err != nil {
 			return err

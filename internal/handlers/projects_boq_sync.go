@@ -11,6 +11,8 @@ import (
 	"github.com/konzani/buildflow/internal/db"
 )
 
+var errBoqScheduleImpactInvalid = errors.New("project schedule impact is invalid")
+
 // Phase 4B: what an approval verdict does to a BOQ revision (doc 6.2/6.3).
 //
 // Approval is the only way a revision becomes the current one, and the whole
@@ -76,6 +78,21 @@ func (h *ProjectsHandler) applyBoqRevisionOutcome(ctx context.Context, q *db.Que
 					CompanyID:   request.CompanyID, ID: uint64(boq.ProjectID.Int64),
 				}); err != nil {
 					return err
+				}
+				if rev.ScheduleImpactDays != 0 {
+					result, err := q.ApplyBoqRevisionScheduleImpact(ctx, db.ApplyBoqRevisionScheduleImpactParams{
+						Days: int64(rev.ScheduleImpactDays), CompanyID: request.CompanyID, ID: uint64(boq.ProjectID.Int64),
+					})
+					if err != nil {
+						return err
+					}
+					affected, err := result.RowsAffected()
+					if err != nil {
+						return err
+					}
+					if affected != 1 {
+						return errBoqScheduleImpactInvalid
+					}
 				}
 			}
 		}

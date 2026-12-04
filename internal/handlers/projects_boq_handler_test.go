@@ -40,3 +40,29 @@ func TestCanonicalBoqKey(t *testing.T) {
 		})
 	}
 }
+
+func TestBoqRevisionCostImpact(t *testing.T) {
+	tests := []struct {
+		name         string
+		revised      string
+		approved     string
+		wantImpact   string
+		wantApproval string
+	}{
+		{name: "increase", revised: "1250.00", approved: "1000.00", wantImpact: "250.00", wantApproval: "250.00"},
+		{name: "reduction", revised: "800.00", approved: "1000.00", wantImpact: "-200.00", wantApproval: "200.00"},
+		{name: "unchanged", revised: "1000.00", approved: "1000.00", wantImpact: "0.00", wantApproval: "0.00"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			impact := boqRevisionCostImpact(test.revised, test.approved)
+			if got := impact.StringFixed(2); got != test.wantImpact {
+				t.Fatalf("cost impact = %s, want %s", got, test.wantImpact)
+			}
+			if got := impact.Abs().StringFixed(2); got != test.wantApproval {
+				t.Errorf("approval amount = %s, want %s", got, test.wantApproval)
+			}
+		})
+	}
+}

@@ -55,11 +55,11 @@ WHERE company_id = sqlc.arg('company_id')
 
 -- name: CreateBoqRevision :execresult
 INSERT INTO boq_revisions (public_id, company_id, boq_id, revision_number, status,
-  reason, variation_reference, effective_date,
+  reason, variation_reference, effective_date, schedule_impact_days,
   markup_percent, contingency_percent, vat_percent, created_by_user_id)
 VALUES (sqlc.arg('public_id'), sqlc.arg('company_id'), sqlc.arg('boq_id'),
   sqlc.arg('revision_number'), sqlc.arg('status'), sqlc.narg('reason'),
-  sqlc.narg('variation_reference'), sqlc.narg('effective_date'),
+  sqlc.narg('variation_reference'), sqlc.narg('effective_date'), sqlc.arg('schedule_impact_days'),
   sqlc.arg('markup_percent'), sqlc.arg('contingency_percent'), sqlc.arg('vat_percent'),
   sqlc.arg('created_by_user_id'));
 
@@ -85,7 +85,7 @@ WHERE company_id = sqlc.arg('company_id') AND boq_id = sqlc.arg('boq_id');
 -- name: CountDraftRevisionsForBoq :one
 SELECT COUNT(*) AS total FROM boq_revisions
 WHERE company_id = sqlc.arg('company_id') AND boq_id = sqlc.arg('boq_id')
-  AND status = 'draft';
+  AND status IN ('draft','pending_approval','rejected');
 
 -- name: UpdateBoqRevisionTotals :exec
 UPDATE boq_revisions
@@ -99,6 +99,12 @@ SET subtotal = sqlc.arg('subtotal'),
     contingency_percent = sqlc.arg('contingency_percent'),
     vat_percent = sqlc.arg('vat_percent'),
     updated_at = NOW(6)
+WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id')
+  AND status IN ('draft','rejected');
+
+-- name: SetBoqRevisionCostImpact :exec
+UPDATE boq_revisions
+SET cost_impact = sqlc.arg('cost_impact'), updated_at = NOW(6)
 WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id')
   AND status IN ('draft','rejected');
 

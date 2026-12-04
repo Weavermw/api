@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/caarlos0/env/v11"
+	"github.com/joho/godotenv"
 	_ "github.com/go-sql-driver/mysql"
 )
 
@@ -21,6 +22,7 @@ type cfg struct {
 }
 
 func main() {
+	_ = godotenv.Load()
 	raw, err := os.ReadFile(os.Getenv("SQLFILE"))
 	if err != nil {
 		panic(err)

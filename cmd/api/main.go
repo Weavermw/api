@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -34,6 +36,12 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
+	jwtSecret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
+	if err := auth.ValidateJWTSecret(jwtSecret); err != nil {
+		logger.Error("Invalid JWT configuration", "error", err)
+		os.Exit(1)
+	}
+
 	// Run migrations
 	if err := runMigrations(); err != nil {
 		logger.Error("Failed to run migrations", "error", err)
@@ -54,7 +62,7 @@ func main() {
 
 	// Initialize auth components
 	jwtConfig := &auth.JWTConfig{
-		Secret:     getEnv("JWT_SECRET", "your-secret-key-change-in-production"),
+		Secret:     jwtSecret,
 		AccessTTL:  15 * time.Minute,
 		RefreshTTL: 30 * 24 * time.Hour,
 		Issuer:     "buildflow",
@@ -110,6 +118,8 @@ func main() {
 	// Initialize handlers
 	store := handlers.NewStore(queries, dbConn, passwordHasher, jwtManager, auditor, rbacService, storageStore, uploadSettings, hrFields)
 	authMiddleware := auth.NewMiddleware(jwtManager)
+	projectsHandler := handlers.NewProjectsHandler(store)
+	go projectsHandler.RunFinancePostingWorker(context.Background())
 
 	api := routes.Handlers{
 		Auth:        handlers.NewAuthHandler(store),
@@ -129,7 +139,7 @@ func main() {
 		// Phase 3: HR
 		HR: handlers.NewHRHandler(store),
 		// Phase 4: projects, catalog and procurement
-		Projects: handlers.NewProjectsHandler(store),
+		Projects: projectsHandler,
 	}
 
 	// Setup routes

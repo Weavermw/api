@@ -21,6 +21,14 @@ func (q *Queries) CancelSubscription(ctx context.Context, id uint64) error {
 	return err
 }
 
+const cancelSubscriptionPayment = `-- name: CancelSubscriptionPayment :execresult
+UPDATE subscription_payments SET status = 'cancelled' WHERE id = ? AND status = 'pending'
+`
+
+func (q *Queries) CancelSubscriptionPayment(ctx context.Context, id uint64) (sql.Result, error) {
+	return q.db.ExecContext(ctx, cancelSubscriptionPayment, id)
+}
+
 const confirmSubscriptionPayment = `-- name: ConfirmSubscriptionPayment :execresult
 UPDATE subscription_payments
 SET status = 'confirmed', method = ?, reference = ?, proof_document_id = ?,
@@ -92,6 +100,19 @@ func (q *Queries) CountCompanies(ctx context.Context) (int64, error) {
 	return total, err
 }
 
+const countCompanySubscriptionInvoices = `-- name: CountCompanySubscriptionInvoices :one
+
+SELECT COUNT(*) FROM subscription_invoices WHERE company_id = ?
+`
+
+// Subscription invoices --------------------------------------------------------
+func (q *Queries) CountCompanySubscriptionInvoices(ctx context.Context, companyID uint64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countCompanySubscriptionInvoices, companyID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPendingCompanies = `-- name: CountPendingCompanies :one
 SELECT COUNT(*) FROM companies WHERE status = 'pending_verification'
 `
@@ -103,6 +124,17 @@ func (q *Queries) CountPendingCompanies(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const countPendingSubscriptionPayments = `-- name: CountPendingSubscriptionPayments :one
+SELECT COUNT(*) AS total FROM subscription_payments WHERE company_id = ? AND status = 'pending'
+`
+
+func (q *Queries) CountPendingSubscriptionPayments(ctx context.Context, companyID uint64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPendingSubscriptionPayments, companyID)
+	var total int64
+	err := row.Scan(&total)
+	return total, err
+}
+
 const countPlans = `-- name: CountPlans :one
 SELECT COUNT(*) AS total FROM plans WHERE is_active = 1
 `
@@ -112,6 +144,17 @@ func (q *Queries) CountPlans(ctx context.Context) (int64, error) {
 	var total int64
 	err := row.Scan(&total)
 	return total, err
+}
+
+const countSubscriptionInvoices = `-- name: CountSubscriptionInvoices :one
+SELECT COUNT(*) FROM subscription_invoices WHERE company_id = ?
+`
+
+func (q *Queries) CountSubscriptionInvoices(ctx context.Context, companyID uint64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSubscriptionInvoices, companyID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const countSubscriptionPayments = `-- name: CountSubscriptionPayments :one
@@ -256,6 +299,31 @@ func (q *Queries) CreatePlan(ctx context.Context, arg CreatePlanParams) (sql.Res
 	)
 }
 
+const createPlanPricingVersion = `-- name: CreatePlanPricingVersion :exec
+INSERT INTO plan_pricing_versions
+  (plan_id, version_no, price_mwk, prepaid_discounts, effective_at, created_by)
+VALUES (?, ?, ?, ?, NOW(6), ?)
+`
+
+type CreatePlanPricingVersionParams struct {
+	PlanID           uint64          `json:"plan_id"`
+	VersionNo        uint32          `json:"version_no"`
+	PriceMwk         string          `json:"price_mwk"`
+	PrepaidDiscounts json.RawMessage `json:"prepaid_discounts"`
+	CreatedBy        sql.NullInt64   `json:"created_by"`
+}
+
+func (q *Queries) CreatePlanPricingVersion(ctx context.Context, arg CreatePlanPricingVersionParams) error {
+	_, err := q.db.ExecContext(ctx, createPlanPricingVersion,
+		arg.PlanID,
+		arg.VersionNo,
+		arg.PriceMwk,
+		arg.PrepaidDiscounts,
+		arg.CreatedBy,
+	)
+	return err
+}
+
 const createSubscription = `-- name: CreateSubscription :execresult
 INSERT INTO subscriptions (public_id, company_id, plan_id, status, trial_ends_at, current_period_start, current_period_end)
 VALUES (?, ?, ?, 'trialing', ?, ?, ?)
@@ -281,12 +349,58 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 	)
 }
 
+const createSubscriptionInvoice = `-- name: CreateSubscriptionInvoice :execresult
+INSERT INTO subscription_invoices
+  (public_id, company_id, subscription_payment_id, invoice_number, plan_name,
+   term_months, gross_mwk, discount_mwk, credit_mwk, amount_mwk, currency,
+   period_start, period_end, method, reference, issued_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(6))
+`
+
+type CreateSubscriptionInvoiceParams struct {
+	PublicID              []byte         `json:"public_id"`
+	CompanyID             uint64         `json:"company_id"`
+	SubscriptionPaymentID uint64         `json:"subscription_payment_id"`
+	InvoiceNumber         string         `json:"invoice_number"`
+	PlanName              string         `json:"plan_name"`
+	TermMonths            uint32         `json:"term_months"`
+	GrossMwk              string         `json:"gross_mwk"`
+	DiscountMwk           string         `json:"discount_mwk"`
+	CreditMwk             string         `json:"credit_mwk"`
+	AmountMwk             string         `json:"amount_mwk"`
+	Currency              string         `json:"currency"`
+	PeriodStart           sql.NullTime   `json:"period_start"`
+	PeriodEnd             sql.NullTime   `json:"period_end"`
+	Method                sql.NullString `json:"method"`
+	Reference             sql.NullString `json:"reference"`
+}
+
+func (q *Queries) CreateSubscriptionInvoice(ctx context.Context, arg CreateSubscriptionInvoiceParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, createSubscriptionInvoice,
+		arg.PublicID,
+		arg.CompanyID,
+		arg.SubscriptionPaymentID,
+		arg.InvoiceNumber,
+		arg.PlanName,
+		arg.TermMonths,
+		arg.GrossMwk,
+		arg.DiscountMwk,
+		arg.CreditMwk,
+		arg.AmountMwk,
+		arg.Currency,
+		arg.PeriodStart,
+		arg.PeriodEnd,
+		arg.Method,
+		arg.Reference,
+	)
+}
+
 const createSubscriptionPayment = `-- name: CreateSubscriptionPayment :execresult
 
 INSERT INTO subscription_payments
-  (public_id, company_id, subscription_id, plan_id, term_months,
-   gross_mwk, discount_mwk, amount_mwk, status, period_start, period_end, recorded_by, notes)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+  (public_id, company_id, subscription_id, plan_id, pricing_version, term_months,
+   gross_mwk, discount_mwk, credit_mwk, amount_mwk, status, period_start, period_end, recorded_by, notes)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
 `
 
 type CreateSubscriptionPaymentParams struct {
@@ -294,9 +408,11 @@ type CreateSubscriptionPaymentParams struct {
 	CompanyID      uint64         `json:"company_id"`
 	SubscriptionID uint64         `json:"subscription_id"`
 	PlanID         uint64         `json:"plan_id"`
+	PricingVersion sql.NullInt32  `json:"pricing_version"`
 	TermMonths     uint32         `json:"term_months"`
 	GrossMwk       string         `json:"gross_mwk"`
 	DiscountMwk    string         `json:"discount_mwk"`
+	CreditMwk      string         `json:"credit_mwk"`
 	AmountMwk      string         `json:"amount_mwk"`
 	PeriodStart    sql.NullTime   `json:"period_start"`
 	PeriodEnd      sql.NullTime   `json:"period_end"`
@@ -311,9 +427,11 @@ func (q *Queries) CreateSubscriptionPayment(ctx context.Context, arg CreateSubsc
 		arg.CompanyID,
 		arg.SubscriptionID,
 		arg.PlanID,
+		arg.PricingVersion,
 		arg.TermMonths,
 		arg.GrossMwk,
 		arg.DiscountMwk,
+		arg.CreditMwk,
 		arg.AmountMwk,
 		arg.PeriodStart,
 		arg.PeriodEnd,
@@ -494,7 +612,7 @@ func (q *Queries) GetCompanySetting(ctx context.Context, companyID uint64) (GetC
 
 const getPlanByCode = `-- name: GetPlanByCode :one
 
-SELECT id, public_id, code, name, description, price_mwk, billing_interval, max_users, max_projects, features, is_active, created_at, updated_at, max_storage_mb, max_file_size_mb, prepaid_discounts FROM plans WHERE code = ?
+SELECT id, public_id, code, name, description, price_mwk, billing_interval, max_users, max_projects, features, is_active, created_at, updated_at, max_storage_mb, max_file_size_mb, prepaid_discounts, pricing_version FROM plans WHERE code = ?
 `
 
 // Plans and subscriptions ----------------------------------------------------
@@ -518,12 +636,42 @@ func (q *Queries) GetPlanByCode(ctx context.Context, code string) (Plan, error) 
 		&i.MaxStorageMb,
 		&i.MaxFileSizeMb,
 		&i.PrepaidDiscounts,
+		&i.PricingVersion,
+	)
+	return i, err
+}
+
+const getPlanByCodeForUpdate = `-- name: GetPlanByCodeForUpdate :one
+SELECT id, public_id, code, name, description, price_mwk, billing_interval, max_users, max_projects, features, is_active, created_at, updated_at, max_storage_mb, max_file_size_mb, prepaid_discounts, pricing_version FROM plans WHERE code = ? FOR UPDATE
+`
+
+func (q *Queries) GetPlanByCodeForUpdate(ctx context.Context, code string) (Plan, error) {
+	row := q.db.QueryRowContext(ctx, getPlanByCodeForUpdate, code)
+	var i Plan
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.Code,
+		&i.Name,
+		&i.Description,
+		&i.PriceMwk,
+		&i.BillingInterval,
+		&i.MaxUsers,
+		&i.MaxProjects,
+		&i.Features,
+		&i.IsActive,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.MaxStorageMb,
+		&i.MaxFileSizeMb,
+		&i.PrepaidDiscounts,
+		&i.PricingVersion,
 	)
 	return i, err
 }
 
 const getPlanByID = `-- name: GetPlanByID :one
-SELECT id, public_id, code, name, description, price_mwk, billing_interval, max_users, max_projects, features, is_active, created_at, updated_at, max_storage_mb, max_file_size_mb, prepaid_discounts FROM plans WHERE id = ?
+SELECT id, public_id, code, name, description, price_mwk, billing_interval, max_users, max_projects, features, is_active, created_at, updated_at, max_storage_mb, max_file_size_mb, prepaid_discounts, pricing_version FROM plans WHERE id = ?
 `
 
 func (q *Queries) GetPlanByID(ctx context.Context, id uint64) (Plan, error) {
@@ -546,6 +694,7 @@ func (q *Queries) GetPlanByID(ctx context.Context, id uint64) (Plan, error) {
 		&i.MaxStorageMb,
 		&i.MaxFileSizeMb,
 		&i.PrepaidDiscounts,
+		&i.PricingVersion,
 	)
 	return i, err
 }
@@ -575,11 +724,12 @@ func (q *Queries) GetPlatformSetting(ctx context.Context, key string) (json.RawM
 }
 
 const getSubscriptionByCompany = `-- name: GetSubscriptionByCompany :one
-SELECT s.id, s.public_id, s.company_id, s.plan_id, s.status, s.trial_ends_at, s.current_period_start, s.current_period_end, s.cancelled_at, s.created_at, s.updated_at, s.paid_until, s.payment_term_months, p.public_id AS plan_public_id, p.code AS plan_code, p.name AS plan_name,
+SELECT s.id, s.public_id, s.company_id, s.plan_id, s.status, s.trial_ends_at, s.current_period_start, s.current_period_end, s.cancelled_at, s.created_at, s.updated_at, s.paid_until, s.payment_term_months, s.credit_mwk, p.public_id AS plan_public_id, p.code AS plan_code, p.name AS plan_name,
        p.price_mwk AS plan_price_mwk, p.billing_interval AS plan_billing_interval,
        p.max_users AS plan_max_users, p.max_projects AS plan_max_projects,
        p.max_storage_mb AS plan_max_storage_mb, p.max_file_size_mb AS plan_max_file_size_mb,
-       p.features AS plan_features, p.prepaid_discounts AS plan_prepaid_discounts
+       p.features AS plan_features, p.prepaid_discounts AS plan_prepaid_discounts,
+       p.pricing_version AS plan_pricing_version
 FROM subscriptions s
 JOIN plans p ON p.id = s.plan_id
 WHERE s.company_id = ?
@@ -599,6 +749,7 @@ type GetSubscriptionByCompanyRow struct {
 	UpdatedAt            time.Time       `json:"updated_at"`
 	PaidUntil            sql.NullTime    `json:"paid_until"`
 	PaymentTermMonths    sql.NullInt32   `json:"payment_term_months"`
+	CreditMwk            string          `json:"credit_mwk"`
 	PlanPublicID         []byte          `json:"plan_public_id"`
 	PlanCode             string          `json:"plan_code"`
 	PlanName             string          `json:"plan_name"`
@@ -610,6 +761,7 @@ type GetSubscriptionByCompanyRow struct {
 	PlanMaxFileSizeMb    uint32          `json:"plan_max_file_size_mb"`
 	PlanFeatures         json.RawMessage `json:"plan_features"`
 	PlanPrepaidDiscounts json.RawMessage `json:"plan_prepaid_discounts"`
+	PlanPricingVersion   uint32          `json:"plan_pricing_version"`
 }
 
 // The plan limits travel with the subscription so the desktop app can state them
@@ -631,6 +783,7 @@ func (q *Queries) GetSubscriptionByCompany(ctx context.Context, companyID uint64
 		&i.UpdatedAt,
 		&i.PaidUntil,
 		&i.PaymentTermMonths,
+		&i.CreditMwk,
 		&i.PlanPublicID,
 		&i.PlanCode,
 		&i.PlanName,
@@ -642,12 +795,81 @@ func (q *Queries) GetSubscriptionByCompany(ctx context.Context, companyID uint64
 		&i.PlanMaxFileSizeMb,
 		&i.PlanFeatures,
 		&i.PlanPrepaidDiscounts,
+		&i.PlanPricingVersion,
+	)
+	return i, err
+}
+
+const getSubscriptionInvoiceByPayment = `-- name: GetSubscriptionInvoiceByPayment :one
+SELECT id, public_id, company_id, subscription_payment_id, invoice_number, plan_name, term_months, gross_mwk, discount_mwk, amount_mwk, currency, period_start, period_end, method, reference, issued_at, created_at, updated_at, credit_mwk FROM subscription_invoices WHERE subscription_payment_id = ?
+`
+
+func (q *Queries) GetSubscriptionInvoiceByPayment(ctx context.Context, subscriptionPaymentID uint64) (SubscriptionInvoice, error) {
+	row := q.db.QueryRowContext(ctx, getSubscriptionInvoiceByPayment, subscriptionPaymentID)
+	var i SubscriptionInvoice
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CompanyID,
+		&i.SubscriptionPaymentID,
+		&i.InvoiceNumber,
+		&i.PlanName,
+		&i.TermMonths,
+		&i.GrossMwk,
+		&i.DiscountMwk,
+		&i.AmountMwk,
+		&i.Currency,
+		&i.PeriodStart,
+		&i.PeriodEnd,
+		&i.Method,
+		&i.Reference,
+		&i.IssuedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CreditMwk,
+	)
+	return i, err
+}
+
+const getSubscriptionInvoiceByPublicID = `-- name: GetSubscriptionInvoiceByPublicID :one
+SELECT id, public_id, company_id, subscription_payment_id, invoice_number, plan_name, term_months, gross_mwk, discount_mwk, amount_mwk, currency, period_start, period_end, method, reference, issued_at, created_at, updated_at, credit_mwk FROM subscription_invoices
+WHERE public_id = ? AND company_id = ?
+`
+
+type GetSubscriptionInvoiceByPublicIDParams struct {
+	PublicID  []byte `json:"public_id"`
+	CompanyID uint64 `json:"company_id"`
+}
+
+func (q *Queries) GetSubscriptionInvoiceByPublicID(ctx context.Context, arg GetSubscriptionInvoiceByPublicIDParams) (SubscriptionInvoice, error) {
+	row := q.db.QueryRowContext(ctx, getSubscriptionInvoiceByPublicID, arg.PublicID, arg.CompanyID)
+	var i SubscriptionInvoice
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CompanyID,
+		&i.SubscriptionPaymentID,
+		&i.InvoiceNumber,
+		&i.PlanName,
+		&i.TermMonths,
+		&i.GrossMwk,
+		&i.DiscountMwk,
+		&i.AmountMwk,
+		&i.Currency,
+		&i.PeriodStart,
+		&i.PeriodEnd,
+		&i.Method,
+		&i.Reference,
+		&i.IssuedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CreditMwk,
 	)
 	return i, err
 }
 
 const getSubscriptionPayment = `-- name: GetSubscriptionPayment :one
-SELECT id, public_id, company_id, subscription_id, plan_id, term_months, gross_mwk, discount_mwk, amount_mwk, currency, status, method, reference, proof_document_id, period_start, period_end, recorded_by, confirmed_by, confirmed_at, notes, created_at, updated_at, gateway_ref, checkout_url FROM subscription_payments WHERE public_id = ?
+SELECT id, public_id, company_id, subscription_id, plan_id, term_months, gross_mwk, discount_mwk, amount_mwk, currency, status, method, reference, proof_document_id, period_start, period_end, recorded_by, confirmed_by, confirmed_at, notes, created_at, updated_at, gateway_ref, checkout_url, credit_mwk, pricing_version FROM subscription_payments WHERE public_id = ?
 `
 
 func (q *Queries) GetSubscriptionPayment(ctx context.Context, publicID []byte) (SubscriptionPayment, error) {
@@ -678,12 +900,14 @@ func (q *Queries) GetSubscriptionPayment(ctx context.Context, publicID []byte) (
 		&i.UpdatedAt,
 		&i.GatewayRef,
 		&i.CheckoutUrl,
+		&i.CreditMwk,
+		&i.PricingVersion,
 	)
 	return i, err
 }
 
 const getSubscriptionPaymentByGatewayRef = `-- name: GetSubscriptionPaymentByGatewayRef :one
-SELECT id, public_id, company_id, subscription_id, plan_id, term_months, gross_mwk, discount_mwk, amount_mwk, currency, status, method, reference, proof_document_id, period_start, period_end, recorded_by, confirmed_by, confirmed_at, notes, created_at, updated_at, gateway_ref, checkout_url FROM subscription_payments WHERE gateway_ref = ?
+SELECT id, public_id, company_id, subscription_id, plan_id, term_months, gross_mwk, discount_mwk, amount_mwk, currency, status, method, reference, proof_document_id, period_start, period_end, recorded_by, confirmed_by, confirmed_at, notes, created_at, updated_at, gateway_ref, checkout_url, credit_mwk, pricing_version FROM subscription_payments WHERE gateway_ref = ?
 `
 
 func (q *Queries) GetSubscriptionPaymentByGatewayRef(ctx context.Context, gatewayRef sql.NullString) (SubscriptionPayment, error) {
@@ -714,12 +938,14 @@ func (q *Queries) GetSubscriptionPaymentByGatewayRef(ctx context.Context, gatewa
 		&i.UpdatedAt,
 		&i.GatewayRef,
 		&i.CheckoutUrl,
+		&i.CreditMwk,
+		&i.PricingVersion,
 	)
 	return i, err
 }
 
 const getSubscriptionPaymentByID = `-- name: GetSubscriptionPaymentByID :one
-SELECT id, public_id, company_id, subscription_id, plan_id, term_months, gross_mwk, discount_mwk, amount_mwk, currency, status, method, reference, proof_document_id, period_start, period_end, recorded_by, confirmed_by, confirmed_at, notes, created_at, updated_at, gateway_ref, checkout_url FROM subscription_payments WHERE id = ?
+SELECT id, public_id, company_id, subscription_id, plan_id, term_months, gross_mwk, discount_mwk, amount_mwk, currency, status, method, reference, proof_document_id, period_start, period_end, recorded_by, confirmed_by, confirmed_at, notes, created_at, updated_at, gateway_ref, checkout_url, credit_mwk, pricing_version FROM subscription_payments WHERE id = ?
 `
 
 func (q *Queries) GetSubscriptionPaymentByID(ctx context.Context, id uint64) (SubscriptionPayment, error) {
@@ -750,12 +976,14 @@ func (q *Queries) GetSubscriptionPaymentByID(ctx context.Context, id uint64) (Su
 		&i.UpdatedAt,
 		&i.GatewayRef,
 		&i.CheckoutUrl,
+		&i.CreditMwk,
+		&i.PricingVersion,
 	)
 	return i, err
 }
 
 const getSubscriptionPaymentByPublicID = `-- name: GetSubscriptionPaymentByPublicID :one
-SELECT id, public_id, company_id, subscription_id, plan_id, term_months, gross_mwk, discount_mwk, amount_mwk, currency, status, method, reference, proof_document_id, period_start, period_end, recorded_by, confirmed_by, confirmed_at, notes, created_at, updated_at, gateway_ref, checkout_url FROM subscription_payments WHERE public_id = ?
+SELECT id, public_id, company_id, subscription_id, plan_id, term_months, gross_mwk, discount_mwk, amount_mwk, currency, status, method, reference, proof_document_id, period_start, period_end, recorded_by, confirmed_by, confirmed_at, notes, created_at, updated_at, gateway_ref, checkout_url, credit_mwk, pricing_version FROM subscription_payments WHERE public_id = ?
 `
 
 func (q *Queries) GetSubscriptionPaymentByPublicID(ctx context.Context, publicID []byte) (SubscriptionPayment, error) {
@@ -786,6 +1014,8 @@ func (q *Queries) GetSubscriptionPaymentByPublicID(ctx context.Context, publicID
 		&i.UpdatedAt,
 		&i.GatewayRef,
 		&i.CheckoutUrl,
+		&i.CreditMwk,
+		&i.PricingVersion,
 	)
 	return i, err
 }
@@ -893,14 +1123,16 @@ func (q *Queries) ListAllCompanies(ctx context.Context, arg ListAllCompaniesPara
 }
 
 const listAllSubscriptionPayments = `-- name: ListAllSubscriptionPayments :many
-SELECT sp.public_id, sp.term_months, sp.gross_mwk, sp.discount_mwk, sp.amount_mwk,
+SELECT sp.public_id, sp.pricing_version, sp.term_months, sp.gross_mwk, sp.discount_mwk, sp.amount_mwk,
        sp.currency, sp.status, sp.method, sp.reference, sp.period_start, sp.period_end,
        sp.created_at, sp.confirmed_at,
        c.name AS company_name, c.public_id AS company_public_id,
-       p.name AS plan_name, p.code AS plan_code
+       p.name AS plan_name, p.code AS plan_code,
+       inv.invoice_number, inv.public_id AS invoice_public_id
 FROM subscription_payments sp
 JOIN companies c ON c.id = sp.company_id
 JOIN plans p ON p.id = sp.plan_id
+LEFT JOIN subscription_invoices inv ON inv.subscription_payment_id = sp.id
 ORDER BY sp.created_at DESC
 LIMIT ? OFFSET ?
 `
@@ -912,6 +1144,7 @@ type ListAllSubscriptionPaymentsParams struct {
 
 type ListAllSubscriptionPaymentsRow struct {
 	PublicID        []byte         `json:"public_id"`
+	PricingVersion  sql.NullInt32  `json:"pricing_version"`
 	TermMonths      uint32         `json:"term_months"`
 	GrossMwk        string         `json:"gross_mwk"`
 	DiscountMwk     string         `json:"discount_mwk"`
@@ -928,6 +1161,8 @@ type ListAllSubscriptionPaymentsRow struct {
 	CompanyPublicID []byte         `json:"company_public_id"`
 	PlanName        string         `json:"plan_name"`
 	PlanCode        string         `json:"plan_code"`
+	InvoiceNumber   sql.NullString `json:"invoice_number"`
+	InvoicePublicID sql.NullString `json:"invoice_public_id"`
 }
 
 func (q *Queries) ListAllSubscriptionPayments(ctx context.Context, arg ListAllSubscriptionPaymentsParams) ([]ListAllSubscriptionPaymentsRow, error) {
@@ -941,6 +1176,7 @@ func (q *Queries) ListAllSubscriptionPayments(ctx context.Context, arg ListAllSu
 		var i ListAllSubscriptionPaymentsRow
 		if err := rows.Scan(
 			&i.PublicID,
+			&i.PricingVersion,
 			&i.TermMonths,
 			&i.GrossMwk,
 			&i.DiscountMwk,
@@ -957,6 +1193,8 @@ func (q *Queries) ListAllSubscriptionPayments(ctx context.Context, arg ListAllSu
 			&i.CompanyPublicID,
 			&i.PlanName,
 			&i.PlanCode,
+			&i.InvoiceNumber,
+			&i.InvoicePublicID,
 		); err != nil {
 			return nil, err
 		}
@@ -1170,8 +1408,56 @@ func (q *Queries) ListPendingCompanies(ctx context.Context, arg ListPendingCompa
 	return items, nil
 }
 
+const listPlanPricingVersions = `-- name: ListPlanPricingVersions :many
+SELECT ppv.version_no, ppv.price_mwk, ppv.prepaid_discounts, ppv.effective_at,
+       ppv.created_by, ppv.created_at
+FROM plan_pricing_versions ppv
+JOIN plans p ON p.id = ppv.plan_id
+WHERE p.code = ?
+ORDER BY ppv.version_no DESC
+`
+
+type ListPlanPricingVersionsRow struct {
+	VersionNo        uint32          `json:"version_no"`
+	PriceMwk         string          `json:"price_mwk"`
+	PrepaidDiscounts json.RawMessage `json:"prepaid_discounts"`
+	EffectiveAt      time.Time       `json:"effective_at"`
+	CreatedBy        sql.NullInt64   `json:"created_by"`
+	CreatedAt        time.Time       `json:"created_at"`
+}
+
+func (q *Queries) ListPlanPricingVersions(ctx context.Context, code string) ([]ListPlanPricingVersionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPlanPricingVersions, code)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPlanPricingVersionsRow{}
+	for rows.Next() {
+		var i ListPlanPricingVersionsRow
+		if err := rows.Scan(
+			&i.VersionNo,
+			&i.PriceMwk,
+			&i.PrepaidDiscounts,
+			&i.EffectiveAt,
+			&i.CreatedBy,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPlans = `-- name: ListPlans :many
-SELECT id, public_id, code, name, description, price_mwk, billing_interval, max_users, max_projects, features, is_active, created_at, updated_at, max_storage_mb, max_file_size_mb, prepaid_discounts FROM plans
+SELECT id, public_id, code, name, description, price_mwk, billing_interval, max_users, max_projects, features, is_active, created_at, updated_at, max_storage_mb, max_file_size_mb, prepaid_discounts, pricing_version FROM plans
 WHERE is_active = 1
 ORDER BY price_mwk
 LIMIT ? OFFSET ?
@@ -1208,6 +1494,63 @@ func (q *Queries) ListPlans(ctx context.Context, arg ListPlansParams) ([]Plan, e
 			&i.MaxStorageMb,
 			&i.MaxFileSizeMb,
 			&i.PrepaidDiscounts,
+			&i.PricingVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubscriptionInvoices = `-- name: ListSubscriptionInvoices :many
+SELECT id, public_id, company_id, subscription_payment_id, invoice_number, plan_name, term_months, gross_mwk, discount_mwk, amount_mwk, currency, period_start, period_end, method, reference, issued_at, created_at, updated_at, credit_mwk FROM subscription_invoices
+WHERE company_id = ?
+ORDER BY issued_at DESC
+LIMIT ? OFFSET ?
+`
+
+type ListSubscriptionInvoicesParams struct {
+	CompanyID uint64 `json:"company_id"`
+	Limit     int32  `json:"limit"`
+	Offset    int32  `json:"offset"`
+}
+
+func (q *Queries) ListSubscriptionInvoices(ctx context.Context, arg ListSubscriptionInvoicesParams) ([]SubscriptionInvoice, error) {
+	rows, err := q.db.QueryContext(ctx, listSubscriptionInvoices, arg.CompanyID, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SubscriptionInvoice{}
+	for rows.Next() {
+		var i SubscriptionInvoice
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.CompanyID,
+			&i.SubscriptionPaymentID,
+			&i.InvoiceNumber,
+			&i.PlanName,
+			&i.TermMonths,
+			&i.GrossMwk,
+			&i.DiscountMwk,
+			&i.AmountMwk,
+			&i.Currency,
+			&i.PeriodStart,
+			&i.PeriodEnd,
+			&i.Method,
+			&i.Reference,
+			&i.IssuedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CreditMwk,
 		); err != nil {
 			return nil, err
 		}
@@ -1223,9 +1566,12 @@ func (q *Queries) ListPlans(ctx context.Context, arg ListPlansParams) ([]Plan, e
 }
 
 const listSubscriptionPayments = `-- name: ListSubscriptionPayments :many
-SELECT sp.id, sp.public_id, sp.company_id, sp.subscription_id, sp.plan_id, sp.term_months, sp.gross_mwk, sp.discount_mwk, sp.amount_mwk, sp.currency, sp.status, sp.method, sp.reference, sp.proof_document_id, sp.period_start, sp.period_end, sp.recorded_by, sp.confirmed_by, sp.confirmed_at, sp.notes, sp.created_at, sp.updated_at, sp.gateway_ref, sp.checkout_url, p.code AS plan_code, p.name AS plan_name
+SELECT sp.id, sp.public_id, sp.company_id, sp.subscription_id, sp.plan_id, sp.term_months, sp.gross_mwk, sp.discount_mwk, sp.amount_mwk, sp.currency, sp.status, sp.method, sp.reference, sp.proof_document_id, sp.period_start, sp.period_end, sp.recorded_by, sp.confirmed_by, sp.confirmed_at, sp.notes, sp.created_at, sp.updated_at, sp.gateway_ref, sp.checkout_url, sp.credit_mwk, sp.pricing_version, p.code AS plan_code, p.name AS plan_name,
+       COALESCE(si.invoice_number, '') AS invoice_number,
+       COALESCE(BIN_TO_UUID(si.public_id), '') AS invoice_public_id
 FROM subscription_payments sp
 JOIN plans p ON p.id = sp.plan_id
+LEFT JOIN subscription_invoices si ON si.subscription_payment_id = sp.id
 WHERE sp.company_id = ?
 ORDER BY sp.created_at DESC
 LIMIT ? OFFSET ?
@@ -1262,8 +1608,12 @@ type ListSubscriptionPaymentsRow struct {
 	UpdatedAt       time.Time      `json:"updated_at"`
 	GatewayRef      sql.NullString `json:"gateway_ref"`
 	CheckoutUrl     sql.NullString `json:"checkout_url"`
+	CreditMwk       string         `json:"credit_mwk"`
+	PricingVersion  sql.NullInt32  `json:"pricing_version"`
 	PlanCode        string         `json:"plan_code"`
 	PlanName        string         `json:"plan_name"`
+	InvoiceNumber   string         `json:"invoice_number"`
+	InvoicePublicID interface{}    `json:"invoice_public_id"`
 }
 
 func (q *Queries) ListSubscriptionPayments(ctx context.Context, arg ListSubscriptionPaymentsParams) ([]ListSubscriptionPaymentsRow, error) {
@@ -1300,8 +1650,12 @@ func (q *Queries) ListSubscriptionPayments(ctx context.Context, arg ListSubscrip
 			&i.UpdatedAt,
 			&i.GatewayRef,
 			&i.CheckoutUrl,
+			&i.CreditMwk,
+			&i.PricingVersion,
 			&i.PlanCode,
 			&i.PlanName,
+			&i.InvoiceNumber,
+			&i.InvoicePublicID,
 		); err != nil {
 			return nil, err
 		}
@@ -1443,6 +1797,20 @@ func (q *Queries) SetCompanyStatus(ctx context.Context, arg SetCompanyStatusPara
 	return err
 }
 
+const setSubscriptionCredit = `-- name: SetSubscriptionCredit :exec
+UPDATE subscriptions SET credit_mwk = ? WHERE id = ?
+`
+
+type SetSubscriptionCreditParams struct {
+	CreditMwk string `json:"credit_mwk"`
+	ID        uint64 `json:"id"`
+}
+
+func (q *Queries) SetSubscriptionCredit(ctx context.Context, arg SetSubscriptionCreditParams) error {
+	_, err := q.db.ExecContext(ctx, setSubscriptionCredit, arg.CreditMwk, arg.ID)
+	return err
+}
+
 const setSubscriptionPaymentGateway = `-- name: SetSubscriptionPaymentGateway :exec
 UPDATE subscription_payments
 SET method = 'gateway', reference = ?, gateway_ref = ?, checkout_url = ?
@@ -1484,6 +1852,30 @@ UPDATE companies SET status = 'closed', deleted_at = NOW(6), updated_at = NOW(6)
 func (q *Queries) SoftDeleteCompany(ctx context.Context, id uint64) error {
 	_, err := q.db.ExecContext(ctx, softDeleteCompany, id)
 	return err
+}
+
+const submitSubscriptionPaymentDetails = `-- name: SubmitSubscriptionPaymentDetails :execresult
+UPDATE subscription_payments
+SET method = ?, reference = ?, notes = COALESCE(?, notes), updated_at = NOW(6)
+WHERE id = ? AND company_id = ? AND status = 'pending'
+`
+
+type SubmitSubscriptionPaymentDetailsParams struct {
+	Method    sql.NullString `json:"method"`
+	Reference sql.NullString `json:"reference"`
+	Notes     sql.NullString `json:"notes"`
+	ID        uint64         `json:"id"`
+	CompanyID uint64         `json:"company_id"`
+}
+
+func (q *Queries) SubmitSubscriptionPaymentDetails(ctx context.Context, arg SubmitSubscriptionPaymentDetailsParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, submitSubscriptionPaymentDetails,
+		arg.Method,
+		arg.Reference,
+		arg.Notes,
+		arg.ID,
+		arg.CompanyID,
+	)
 }
 
 const updateCompany = `-- name: UpdateCompany :exec
@@ -1584,12 +1976,15 @@ func (q *Queries) UpdateCompanySetting(ctx context.Context, arg UpdateCompanySet
 }
 
 const updatePlanPricing = `-- name: UpdatePlanPricing :exec
-UPDATE plans SET price_mwk = ?, prepaid_discounts = ?, is_active = ? WHERE code = ?
+UPDATE plans
+SET price_mwk = ?, prepaid_discounts = ?, pricing_version = ?, is_active = ?
+WHERE code = ?
 `
 
 type UpdatePlanPricingParams struct {
 	PriceMwk         string          `json:"price_mwk"`
 	PrepaidDiscounts json.RawMessage `json:"prepaid_discounts"`
+	PricingVersion   uint32          `json:"pricing_version"`
 	IsActive         bool            `json:"is_active"`
 	Code             string          `json:"code"`
 }
@@ -1598,6 +1993,7 @@ func (q *Queries) UpdatePlanPricing(ctx context.Context, arg UpdatePlanPricingPa
 	_, err := q.db.ExecContext(ctx, updatePlanPricing,
 		arg.PriceMwk,
 		arg.PrepaidDiscounts,
+		arg.PricingVersion,
 		arg.IsActive,
 		arg.Code,
 	)

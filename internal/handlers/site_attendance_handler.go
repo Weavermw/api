@@ -19,18 +19,22 @@ import (
 // with source='register', so the payroll engine sees these days exactly like
 // supervisor-entered ones.
 //
-// Permissions: reading the register and the employee picker needs
-// sites.view; recording assignments and punches needs sites.reports.create -
-// the same field-record-keeping permission that files site reports.
+// Attendance permissions are separate from site reports: managers can view and
+// maintain the register, while workers can only record their own punches.
 
-// siteAttendanceScope resolves scope + sites.view + project in one step.
+// siteAttendanceScope resolves a caller with site, attendance or site-store
+// access and loads the requested project.
 func (h *ProjectsHandler) siteAttendanceScope(w http.ResponseWriter, r *http.Request) (Scope, db.GetProjectByPublicIDRow, bool) {
 	scope, ok := h.resolveScope(w, r)
 	if !ok {
 		return Scope{}, db.GetProjectByPublicIDRow{}, false
 	}
-	if !h.callerHas(r.Context(), rbac.SitesView) {
-		httpx.WriteForbidden(w, rbac.SitesView)
+	if !h.callerHas(r.Context(), rbac.SitesView) &&
+		!h.callerHas(r.Context(), rbac.SitesAttendanceView) &&
+		!h.callerHas(r.Context(), rbac.SitesAttendanceManage) &&
+		!h.callerHas(r.Context(), rbac.SitesAttendanceSelf) &&
+		!h.callerHas(r.Context(), rbac.SitesStoreManage) {
+		httpx.WriteForbidden(w, "sites.view or site-specific access")
 		return Scope{}, db.GetProjectByPublicIDRow{}, false
 	}
 	idBytes, ok := parsePublicID(w, r.PathValue("public_id"))
@@ -41,13 +45,25 @@ func (h *ProjectsHandler) siteAttendanceScope(w http.ResponseWriter, r *http.Req
 	return scope, project, ok
 }
 
-// siteAttendanceRecorder upgrades the check to sites.reports.create for writes.
-func (h *ProjectsHandler) siteAttendanceRecorder(w http.ResponseWriter, r *http.Request) bool {
-	if h.callerHas(r.Context(), rbac.SiteReportsCreate) {
+func (h *ProjectsHandler) siteAttendanceManager(w http.ResponseWriter, r *http.Request) bool {
+	if h.callerHas(r.Context(), rbac.SitesAttendanceManage) {
 		return true
 	}
-	httpx.WriteForbidden(w, rbac.SiteReportsCreate)
+	httpx.WriteForbidden(w, rbac.SitesAttendanceManage)
 	return false
+}
+
+func (h *ProjectsHandler) siteAttendanceRecorder(w http.ResponseWriter, r *http.Request) bool {
+	if h.callerHas(r.Context(), rbac.SitesAttendanceManage) ||
+		h.callerHas(r.Context(), rbac.SitesAttendanceSelf) {
+		return true
+	}
+	httpx.WriteForbidden(w, rbac.SitesAttendanceManage+" or "+rbac.SitesAttendanceSelf)
+	return false
+}
+
+func canPunchForEmployee(canManage bool, ownEmployeeID, targetEmployeeID uint64) bool {
+	return canManage || (ownEmployeeID != 0 && ownEmployeeID == targetEmployeeID)
 }
 
 // loadAttendanceSite resolves {site_public_id} inside the project.
@@ -94,8 +110,7 @@ func sitePublicIDOrNil(v string) any {
 }
 
 // ListAttendanceEmployees GET /v1/projects/{pid}/site-attendance/employees
-// The picker list: active employees, minimal fields, gated by sites.view so a
-// site reporter does not need hr.employees.view just to clock people in.
+// The picker list is limited to attendance managers and exposes minimal fields.
 func (h *ProjectsHandler) ListAttendanceEmployees(w http.ResponseWriter, r *http.Request) {
 	scope, _, ok := h.siteAttendanceScope(w, r)
 	if !ok {
@@ -158,6 +173,7 @@ func (h *ProjectsHandler) ListSiteAttendanceAssignments(w http.ResponseWriter, r
 		EmployeeName     string `json:"employee_name"`
 		SitePublicID     string `json:"site_public_id"`
 		SiteName         string `json:"site_name"`
+		RoleOnSite       string `json:"role_on_site"`
 	}
 	out := make([]assignmentView, 0, len(rows))
 	for _, row := range rows {
@@ -168,6 +184,7 @@ func (h *ProjectsHandler) ListSiteAttendanceAssignments(w http.ResponseWriter, r
 			EmployeeName:     row.EmployeeName,
 			SitePublicID:     row.SitePublicID,
 			SiteName:         row.SiteName,
+			RoleOnSite:       row.RoleOnSite.String,
 		})
 	}
 	httpx.WriteSuccess(w, http.StatusOK, map[string]any{"assignments": out})
@@ -178,12 +195,13 @@ func (h *ProjectsHandler) ListSiteAttendanceAssignments(w http.ResponseWriter, r
 func (h *ProjectsHandler) AssignEmployeeToSite(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	scope, project, ok := h.siteAttendanceScope(w, r)
-	if !ok || !h.siteAttendanceRecorder(w, r) {
+	if !ok || !h.siteAttendanceManager(w, r) {
 		return
 	}
 	var body struct {
 		EmployeePublicID string `json:"employee_public_id"`
 		SitePublicID     string `json:"site_public_id"`
+		RoleOnSite       string `json:"role_on_site"`
 	}
 	if !decodeBody(w, r, &body) {
 		return
@@ -212,10 +230,16 @@ func (h *ProjectsHandler) AssignEmployeeToSite(w http.ResponseWriter, r *http.Re
 		httpx.WriteBadRequest(w, "only an active employee can be assigned to a site")
 		return
 	}
+	role := strings.TrimSpace(body.RoleOnSite)
+	if len(role) > 100 {
+		httpx.WriteBadRequest(w, "role_on_site must be 100 characters or fewer")
+		return
+	}
 	buf, _ := db.NewPublicID()
 	_, err = h.q.CreateEmployeeSiteAssignment(ctx, db.CreateEmployeeSiteAssignmentParams{
 		PublicID: buf, CompanyID: scope.CompanyID,
 		EmployeeID: employee.ID, ProjectID: project.ID, SiteID: site.ID,
+		RoleOnSite:       sql.NullString{String: role, Valid: role != ""},
 		AssignedByUserID: sql.NullInt64{Int64: int64(scope.UserID), Valid: true},
 	})
 	if err != nil {
@@ -236,7 +260,7 @@ func (h *ProjectsHandler) AssignEmployeeToSite(w http.ResponseWriter, r *http.Re
 func (h *ProjectsHandler) UnassignEmployeeFromSite(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	scope, project, ok := h.siteAttendanceScope(w, r)
-	if !ok || !h.siteAttendanceRecorder(w, r) {
+	if !ok || !h.siteAttendanceManager(w, r) {
 		return
 	}
 	idBytes, ok := parsePublicID(w, r.PathValue("assignment_public_id"))
@@ -259,6 +283,48 @@ func (h *ProjectsHandler) UnassignEmployeeFromSite(w http.ResponseWriter, r *htt
 	}
 	h.auditOf(r, scope, ActionSiteAttendanceUnassign, EntitySiteRequest, publicID(project.PublicID), nil)
 	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"status": "unassigned"})
+}
+
+// UpdateEmployeeSiteAssignmentRole PATCH .../site-attendance/assignments/{public_id}
+func (h *ProjectsHandler) UpdateEmployeeSiteAssignmentRole(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, project, ok := h.siteAttendanceScope(w, r)
+	if !ok || !h.siteAttendanceManager(w, r) {
+		return
+	}
+	var body struct {
+		RoleOnSite string `json:"role_on_site"`
+	}
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	role := strings.TrimSpace(body.RoleOnSite)
+	if len(role) > 100 {
+		httpx.WriteBadRequest(w, "role_on_site must be 100 characters or fewer")
+		return
+	}
+	idBytes, ok := parsePublicID(w, r.PathValue("assignment_public_id"))
+	if !ok {
+		return
+	}
+	assignment, err := h.q.GetEmployeeSiteAssignment(ctx, db.GetEmployeeSiteAssignmentParams{
+		CompanyID: scope.CompanyID, PublicID: idBytes,
+	})
+	if err != nil || assignment.ProjectID != project.ID {
+		httpx.WriteNotFound(w, "site assignment")
+		return
+	}
+	if err := h.q.UpdateEmployeeSiteAssignmentRole(ctx, db.UpdateEmployeeSiteAssignmentRoleParams{
+		RoleOnSite: sql.NullString{String: role, Valid: role != ""},
+		CompanyID:  scope.CompanyID, PublicID: idBytes,
+	}); err != nil {
+		slog.ErrorContext(ctx, "update assignment role: failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	h.auditOf(r, scope, ActionSiteAttendanceAssign, EntitySiteRequest, publicID(project.PublicID),
+		map[string]interface{}{"assignment_public_id": publicID(assignment.PublicID), "role_on_site": role})
+	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 
 // siteAttendancePunch is the shared clock in/out body: resolve employee+site,
@@ -300,6 +366,28 @@ func (h *ProjectsHandler) siteAttendancePunchGate(w http.ResponseWriter, r *http
 			slog.ErrorContext(ctx, "attendance punch: employee lookup failed", "error", err)
 			httpx.WriteInternalError(w)
 		}
+		return
+	}
+	canManage := h.callerHas(ctx, rbac.SitesAttendanceManage)
+	var ownEmployeeID uint64
+	if !canManage {
+		ownEmployee, err := h.q.GetEmployeeByUserID(ctx, db.GetEmployeeByUserIDParams{
+			CompanyID: scope.CompanyID,
+			UserID:    sql.NullInt64{Int64: int64(scope.UserID), Valid: scope.UserID != 0},
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			httpx.WriteForbidden(w, rbac.SitesAttendanceSelf)
+			return
+		}
+		if err != nil {
+			slog.ErrorContext(ctx, "attendance punch: caller employee lookup failed", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		}
+		ownEmployeeID = ownEmployee.ID
+	}
+	if !canPunchForEmployee(canManage, ownEmployeeID, employee.ID) {
+		httpx.WriteForbidden(w, rbac.SitesAttendanceSelf)
 		return
 	}
 

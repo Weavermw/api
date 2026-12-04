@@ -17,6 +17,7 @@ import (
 	"github.com/konzani/buildflow/internal/db"
 	"github.com/konzani/buildflow/internal/hrsec"
 	"github.com/konzani/buildflow/internal/httpx"
+	"github.com/konzani/buildflow/internal/mail"
 	"github.com/konzani/buildflow/internal/rbac"
 	"github.com/konzani/buildflow/internal/storage"
 )
@@ -40,6 +41,9 @@ type store struct {
 	// somebody who also holds hr.employees.view_sensitive - the cipher being present
 	// is what makes reading it possible at all.
 	hrFields *hrsec.FieldCipher
+	// mailer sends transactional email (verification, receipts). It is nil-safe:
+	// Enabled() is false until SMTP_* env vars are set.
+	mailer *mail.Mailer
 }
 
 // UploadSettings carries the ceilings that are the server's own, not the tenant's.
@@ -63,7 +67,7 @@ type UploadSettings struct {
 // unexported on purpose: handlers embed it, and cmd/api builds it once.
 func NewStore(q *db.Queries, sqlDB *sql.DB, hasher *auth.PasswordHasher, jwt *auth.JWTManager, auditor *audit.Auditor, permissions *rbac.Service, objects storage.Store, uploads UploadSettings, hrFields *hrsec.FieldCipher) store {
 	return store{q: q, sqlDB: sqlDB, hasher: hasher, jwt: jwt, auditor: auditor, rbac: permissions,
-		objects: objects, uploads: uploads, hrFields: hrFields}
+		objects: objects, uploads: uploads, hrFields: hrFields, mailer: mail.New()}
 }
 
 // Scope is the verified "who are you in which company" answer for a request.

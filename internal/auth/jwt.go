@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -16,6 +18,14 @@ type JWTConfig struct {
 	AccessTTL  time.Duration
 	RefreshTTL time.Duration
 	Issuer     string
+}
+
+// ValidateJWTSecret rejects missing or undersized signing keys.
+func ValidateJWTSecret(secret string) error {
+	if len([]byte(strings.TrimSpace(secret))) < 32 {
+		return fmt.Errorf("JWT_SECRET must be configured with at least 32 bytes")
+	}
+	return nil
 }
 
 // Claims represents JWT claims

@@ -389,7 +389,15 @@ func (h *ProjectsHandler) CreateRfq(w http.ResponseWriter, r *http.Request) {
 		}
 		requisitionID = sql.NullInt64{Int64: int64(pr.ID), Valid: true}
 		projectID = pr.ProjectID
-	} else if raw := stringValue(req.ProjectPublicID); raw != "" {
+		if pr.SiteID.Valid {
+			if siteID.Valid && siteID.Int64 != pr.SiteID.Int64 {
+				httpx.WriteBadRequest(w, "delivery site does not match the requisition")
+				return
+			}
+			siteID = pr.SiteID
+		}
+	}
+	if raw := stringValue(req.ProjectPublicID); raw != "" {
 		idBytes, ok := parsePublicID(w, raw)
 		if !ok {
 			return
@@ -398,7 +406,30 @@ func (h *ProjectsHandler) CreateRfq(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		if projectID.Valid && projectID.Int64 != int64(project.ID) {
+			httpx.WriteBadRequest(w, "project does not match the requisition")
+			return
+		}
 		projectID = sql.NullInt64{Int64: int64(project.ID), Valid: true}
+	}
+	if siteID.Valid {
+		site, err := h.q.GetProjectSite(ctx, db.GetProjectSiteParams{
+			CompanyID: scope.CompanyID, ID: uint64(siteID.Int64),
+		})
+		if err != nil {
+			httpx.WriteInternalError(w)
+			return
+		}
+		if projectID.Valid && uint64(projectID.Int64) != site.ProjectID {
+			httpx.WriteBadRequest(w, "delivery site does not match the project")
+			return
+		}
+		if !projectID.Valid {
+			if !h.canSeeProject(ctx, w, scope, site.ProjectID) {
+				return
+			}
+			projectID = sql.NullInt64{Int64: int64(site.ProjectID), Valid: true}
+		}
 	}
 
 	var newID uint64
@@ -1736,9 +1767,9 @@ type rfqAwardLineInput struct {
 }
 
 type rfqAwardRequest struct {
-	Lines       []rfqAwardLineInput `json:"lines"`
-	AwardNote   *string             `json:"award_note"`
-	SoleReason  *string             `json:"sole_reason"`
+	Lines        []rfqAwardLineInput `json:"lines"`
+	AwardNote    *string             `json:"award_note"`
+	SoleReason   *string             `json:"sole_reason"`
 	VatInclusive bool                `json:"vat_inclusive"`
 }
 

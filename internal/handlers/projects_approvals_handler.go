@@ -271,14 +271,52 @@ func (h *ProjectsHandler) submitAutoApproved(ctx context.Context, q *db.Queries,
 func (h *ProjectsHandler) recordApprovalPacket(ctx context.Context, q *db.Queries,
 	request db.ApprovalRequest, requesterUserID uint64) error {
 
-	payload, err := json.Marshal(map[string]interface{}{
+	packet := map[string]interface{}{
 		"entity_type":  request.EntityType,
 		"entity_id":    request.EntityID,
 		"project_id":   nullInt(request.ProjectID),
 		"amount":       request.Amount,
 		"requested_by": requesterUserID,
 		"requested_at": timeRFC3339(tenantNow()),
-	})
+	}
+	if request.EntityType == ApprovalEntityBOQRevision {
+		revision, err := q.GetBoqRevision(ctx, db.GetBoqRevisionParams{
+			CompanyID: request.CompanyID, ID: request.EntityID,
+		})
+		if err != nil {
+			return err
+		}
+		var costImpact any
+		if revision.CostImpact.Valid {
+			costImpact = revision.CostImpact.String
+		}
+		changeOrderPacket := map[string]interface{}{
+			"revision_number":         revision.RevisionNumber,
+			"reason":                  nullStr(revision.Reason),
+			"variation_reference":     nullStr(revision.VariationReference),
+			"effective_date":          nullDate(revision.EffectiveDate),
+			"cost_impact":             costImpact,
+			"schedule_impact_days":    revision.ScheduleImpactDays,
+			"proposed_total_excl_vat": revision.TotalExclVat,
+		}
+		boq, err := q.GetBoq(ctx, db.GetBoqParams{
+			CompanyID: request.CompanyID, ID: revision.BoqID,
+		})
+		if err != nil {
+			return err
+		}
+		if boq.CurrentRevisionID.Valid {
+			if current, err := q.GetBoqRevision(ctx, db.GetBoqRevisionParams{
+				CompanyID: request.CompanyID, ID: uint64(boq.CurrentRevisionID.Int64),
+			}); err == nil {
+				changeOrderPacket["previous_total_excl_vat"] = current.TotalExclVat
+			} else {
+				return err
+			}
+		}
+		packet["change_order"] = changeOrderPacket
+	}
+	payload, err := json.Marshal(packet)
 	if err != nil {
 		return err
 	}
@@ -309,10 +347,10 @@ func (h *ProjectsHandler) applyApprovalOutcome(ctx context.Context, q *db.Querie
 		(request.EntityType == ApprovalEntitySiteRequest || request.EntityType == ApprovalEntitySiteReport) {
 		if request.EntityType == ApprovalEntitySiteRequest {
 			return q.ReturnSiteRequestForChanges(ctx, db.ReturnSiteRequestForChangesParams{
-				Resolution:         sql.NullString{String: comment, Valid: comment != ""},
-				ResolvedByUserID:   actedByUserID,
-				CompanyID:          request.CompanyID,
-				ApprovalRequestID:  sql.NullInt64{Int64: int64(request.ID), Valid: true},
+				Resolution:        sql.NullString{String: comment, Valid: comment != ""},
+				ResolvedByUserID:  actedByUserID,
+				CompanyID:         request.CompanyID,
+				ApprovalRequestID: sql.NullInt64{Int64: int64(request.ID), Valid: true},
 			})
 		}
 		return q.ReturnSiteReportForChanges(ctx, db.ReturnSiteReportForChangesParams{
@@ -576,8 +614,8 @@ func (h *ProjectsHandler) decideApproval(w http.ResponseWriter, r *http.Request,
 	}
 
 	var req struct {
-		Comment                  string `json:"comment"`
-		SwitchQuotationPublicID  string `json:"switch_quotation_public_id"`
+		Comment                 string `json:"comment"`
+		SwitchQuotationPublicID string `json:"switch_quotation_public_id"`
 	}
 	// The comment is required to reject and optional to approve, so an absent
 	// body is legal here and only decoded when the caller sent one.
@@ -851,6 +889,8 @@ func (h *ProjectsHandler) decideApproval(w http.ResponseWriter, r *http.Request,
 			httpx.WriteForbidden(w, permissionDeniedFor)
 		case errors.Is(err, errApprovalProjectScope):
 			httpx.WriteForbidden(w, "membership in this project")
+		case errors.Is(err, errBoqScheduleImpactInvalid):
+			httpx.WriteError(w, http.StatusConflict, "the project completion date changed; review the schedule impact before approving this change order")
 		default:
 			slog.ErrorContext(ctx, "decide approval: transaction failed", "error", err)
 			httpx.WriteInternalError(w)
@@ -1116,6 +1156,12 @@ func (h *ProjectsHandler) ListApprovalInbox(w http.ResponseWriter, r *http.Reque
 // actually being approved.
 func (h *ProjectsHandler) resolveApprovalEntity(ctx context.Context, companyID uint64, entityType string, entityID uint64) (string, string) {
 	switch entityType {
+	case ApprovalEntityBOQRevision:
+		if revision, err := h.q.GetBoqRevision(ctx, db.GetBoqRevisionParams{CompanyID: companyID, ID: entityID}); err == nil {
+			if boq, err := h.q.GetBoq(ctx, db.GetBoqParams{CompanyID: companyID, ID: revision.BoqID}); err == nil {
+				return publicID(revision.PublicID), fmt.Sprintf("%s — change order revision %d", boq.Name, revision.RevisionNumber)
+			}
+		}
 	case ApprovalEntityPurchaseRequisition:
 		if row, err := h.q.GetPurchaseRequisition(ctx, db.GetPurchaseRequisitionParams{CompanyID: companyID, ID: entityID}); err == nil {
 			return publicID(row.PublicID), fmt.Sprintf("%s — %s", row.RequisitionNumber, row.Purpose)
@@ -1390,7 +1436,7 @@ type sourcingLineView struct {
 	LowestName  string            `json:"lowest_name"`
 	LowestPrice string            `json:"lowest_price"`
 	IsLowestWon bool              `json:"is_lowest_won"`
-	Bidders      []sourcingBidView `json:"bidders"`
+	Bidders     []sourcingBidView `json:"bidders"`
 }
 
 type sourcingContextView struct {
@@ -1406,13 +1452,13 @@ type sourcingContextView struct {
 	Lines             []sourcingLineView  `json:"lines"`
 	Quotations        []sourcingQuoteView `json:"quotations"`
 	Workflow          struct {
-		SiteRequestNumber string `json:"site_request_number,omitempty"`
+		SiteRequestNumber   string `json:"site_request_number,omitempty"`
 		SiteRequestPublicID string `json:"site_request_public_id,omitempty"`
-		SiteName string `json:"site_name,omitempty"`
-		RequisitionNumber string `json:"requisition_number,omitempty"`
+		SiteName            string `json:"site_name,omitempty"`
+		RequisitionNumber   string `json:"requisition_number,omitempty"`
 		RequisitionPublicID string `json:"requisition_public_id,omitempty"`
-		PoNumber string `json:"po_number,omitempty"`
-		PoPublicID string `json:"po_public_id,omitempty"`
+		PoNumber            string `json:"po_number,omitempty"`
+		PoPublicID          string `json:"po_public_id,omitempty"`
 	} `json:"workflow"`
 }
 
@@ -1544,24 +1590,24 @@ func (h *ProjectsHandler) resourcingPurchaseOrderForApproval(ctx context.Context
 
 	newSupplierID := newQuote.SupplierID
 	if err := q.ResourcingPurchaseOrder(ctx, db.ResourcingPurchaseOrderParams{
-		SupplierID:        newSupplierID,
-		QuotationID:       sql.NullInt64{Int64: int64(newQuote.ID), Valid: true},
-		Currency:          newQuote.Currency,
-		ExchangeRate:      newQuote.ExchangeRate,
-		PaymentTermsDays:  newQuote.PaymentTermsDays,
-		CompanyID:         companyID,
-		ID:                poID,
+		SupplierID:       newSupplierID,
+		QuotationID:      sql.NullInt64{Int64: int64(newQuote.ID), Valid: true},
+		Currency:         newQuote.Currency,
+		ExchangeRate:     newQuote.ExchangeRate,
+		PaymentTermsDays: newQuote.PaymentTermsDays,
+		CompanyID:        companyID,
+		ID:               poID,
 	}); err != nil {
 		return err
 	}
 	if err := q.SetPurchaseOrderTotals(ctx, db.SetPurchaseOrderTotalsParams{
-		Subtotal:         subtotal.StringFixed(2),
-		DiscountAmount:   "0",
-		VatAmount:        vatTotal.StringFixed(2),
-		TotalAmount:      grandTotal.StringFixed(2),
-		TotalAmountBase:  grandTotal.StringFixed(2),
-		CompanyID:        companyID,
-		ID:               poID,
+		Subtotal:        subtotal.StringFixed(2),
+		DiscountAmount:  "0",
+		VatAmount:       vatTotal.StringFixed(2),
+		TotalAmount:     grandTotal.StringFixed(2),
+		TotalAmountBase: grandTotal.StringFixed(2),
+		CompanyID:       companyID,
+		ID:              poID,
 	}); err != nil {
 		return err
 	}
@@ -1707,6 +1753,38 @@ func (h *ProjectsHandler) GetApprovalRequest(w http.ResponseWriter, r *http.Requ
 	entityPublicID, entityDesc := h.resolveApprovalEntity(ctx, scope.CompanyID, request.EntityType, request.EntityID)
 	entityLines := h.approvalEntityLines(ctx, scope.CompanyID, request.EntityType, request.EntityID)
 	var entityContext interface{}
+	var changeOrderContext interface{}
+	if request.EntityType == ApprovalEntityBOQRevision {
+		if revision, err := h.q.GetBoqRevision(ctx, db.GetBoqRevisionParams{
+			CompanyID: scope.CompanyID, ID: request.EntityID,
+		}); err != nil {
+			slog.ErrorContext(ctx, "approval detail: change order revision lookup failed", "request_id", request.ID, "error", err)
+			httpx.WriteInternalError(w)
+			return
+		} else {
+			details := map[string]interface{}{
+				"revision_number":      revision.RevisionNumber,
+				"reason":               nullStr(revision.Reason),
+				"variation_reference":  nullStr(revision.VariationReference),
+				"effective_date":       nullDate(revision.EffectiveDate),
+				"schedule_impact_days": revision.ScheduleImpactDays,
+			}
+			if h.showBoqRates(ctx) && revision.CostImpact.Valid {
+				details["cost_impact"] = revision.CostImpact.String
+				details["proposed_total_excl_vat"] = revision.TotalExclVat
+			}
+			boq, err := h.q.GetBoq(ctx, db.GetBoqParams{
+				CompanyID: scope.CompanyID, ID: revision.BoqID,
+			})
+			if err != nil {
+				slog.ErrorContext(ctx, "approval detail: change order BOQ lookup failed", "request_id", request.ID, "error", err)
+				httpx.WriteInternalError(w)
+				return
+			}
+			details["currency"] = boq.Currency
+			changeOrderContext = details
+		}
+	}
 	if request.EntityType == ApprovalEntityPurchaseOrder {
 		if po, perr := h.q.GetPurchaseOrder(ctx, db.GetPurchaseOrderParams{
 			CompanyID: scope.CompanyID, ID: request.EntityID,
@@ -1723,6 +1801,7 @@ func (h *ProjectsHandler) GetApprovalRequest(w http.ResponseWriter, r *http.Requ
 		"entity_description":   entityDesc,
 		"entity_lines":         entityLines,
 		"entity_context":       entityContext,
+		"change_order_context": changeOrderContext,
 		"requested_by_name":    requesterName,
 		"project_id":           nullInt(request.ProjectID),
 		"amount":               request.Amount,
@@ -2315,6 +2394,7 @@ func (h *ProjectsHandler) createRequisitionForSiteRequestRow(ctx context.Context
 	res, err := q.CreateSiteRequestRequisition(ctx, db.CreateSiteRequestRequisitionParams{
 		PublicID: pub, CompanyID: companyID, RequisitionNumber: number,
 		ProjectID:         sql.NullInt64{Int64: int64(sr.ProjectID), Valid: true},
+		SiteID:            sql.NullInt64{Int64: int64(sr.SiteID), Valid: sr.SiteID != 0},
 		RequestedByUserID: sr.RequestedByUserID,
 		RequestDate:       tenantNow(),
 		RequiredDate:      sr.RequiredBy,

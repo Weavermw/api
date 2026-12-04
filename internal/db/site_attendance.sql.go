@@ -76,17 +76,18 @@ func (q *Queries) ClockOutSiteAttendance(ctx context.Context, arg ClockOutSiteAt
 
 const createEmployeeSiteAssignment = `-- name: CreateEmployeeSiteAssignment :execresult
 INSERT INTO employee_site_assignments (
-  public_id, company_id, employee_id, project_id, site_id, assigned_by_user_id
-) VALUES (?, ?, ?, ?, ?, ?)
+  public_id, company_id, employee_id, project_id, site_id, role_on_site, assigned_by_user_id
+) VALUES (?, ?, ?, ?, ?, ?, ?)
 `
 
 type CreateEmployeeSiteAssignmentParams struct {
-	PublicID         []byte        `json:"public_id"`
-	CompanyID        uint64        `json:"company_id"`
-	EmployeeID       uint64        `json:"employee_id"`
-	ProjectID        uint64        `json:"project_id"`
-	SiteID           uint64        `json:"site_id"`
-	AssignedByUserID sql.NullInt64 `json:"assigned_by_user_id"`
+	PublicID         []byte         `json:"public_id"`
+	CompanyID        uint64         `json:"company_id"`
+	EmployeeID       uint64         `json:"employee_id"`
+	ProjectID        uint64         `json:"project_id"`
+	SiteID           uint64         `json:"site_id"`
+	RoleOnSite       sql.NullString `json:"role_on_site"`
+	AssignedByUserID sql.NullInt64  `json:"assigned_by_user_id"`
 }
 
 func (q *Queries) CreateEmployeeSiteAssignment(ctx context.Context, arg CreateEmployeeSiteAssignmentParams) (sql.Result, error) {
@@ -96,6 +97,7 @@ func (q *Queries) CreateEmployeeSiteAssignment(ctx context.Context, arg CreateEm
 		arg.EmployeeID,
 		arg.ProjectID,
 		arg.SiteID,
+		arg.RoleOnSite,
 		arg.AssignedByUserID,
 	)
 }
@@ -154,7 +156,7 @@ func (q *Queries) GetEmployeeForSite(ctx context.Context, arg GetEmployeeForSite
 }
 
 const getEmployeeSiteAssignment = `-- name: GetEmployeeSiteAssignment :one
-SELECT id, public_id, company_id, employee_id, project_id, site_id, assigned_by_user_id, created_at, updated_at FROM employee_site_assignments
+SELECT id, public_id, company_id, employee_id, project_id, site_id, assigned_by_user_id, created_at, updated_at, role_on_site FROM employee_site_assignments
 WHERE company_id = ? AND public_id = ?
 `
 
@@ -176,6 +178,7 @@ func (q *Queries) GetEmployeeSiteAssignment(ctx context.Context, arg GetEmployee
 		&i.AssignedByUserID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RoleOnSite,
 	)
 	return i, err
 }
@@ -220,7 +223,7 @@ func (q *Queries) GetTodaySiteAttendance(ctx context.Context, arg GetTodaySiteAt
 }
 
 const listEmployeeSiteAssignments = `-- name: ListEmployeeSiteAssignments :many
-SELECT esa.id, esa.public_id, esa.company_id, esa.employee_id, esa.project_id, esa.site_id, esa.assigned_by_user_id, esa.created_at, esa.updated_at, BIN_TO_UUID(e.public_id) AS employee_public_id,
+SELECT esa.id, esa.public_id, esa.company_id, esa.employee_id, esa.project_id, esa.site_id, esa.assigned_by_user_id, esa.created_at, esa.updated_at, esa.role_on_site, BIN_TO_UUID(e.public_id) AS employee_public_id,
        e.employee_number,
        TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) AS employee_name,
        BIN_TO_UUID(s.public_id) AS site_public_id, s.name AS site_name
@@ -240,20 +243,21 @@ type ListEmployeeSiteAssignmentsParams struct {
 }
 
 type ListEmployeeSiteAssignmentsRow struct {
-	ID               uint64        `json:"id"`
-	PublicID         []byte        `json:"public_id"`
-	CompanyID        uint64        `json:"company_id"`
-	EmployeeID       uint64        `json:"employee_id"`
-	ProjectID        uint64        `json:"project_id"`
-	SiteID           uint64        `json:"site_id"`
-	AssignedByUserID sql.NullInt64 `json:"assigned_by_user_id"`
-	CreatedAt        time.Time     `json:"created_at"`
-	UpdatedAt        time.Time     `json:"updated_at"`
-	EmployeePublicID string        `json:"employee_public_id"`
-	EmployeeNumber   string        `json:"employee_number"`
-	EmployeeName     string        `json:"employee_name"`
-	SitePublicID     string        `json:"site_public_id"`
-	SiteName         string        `json:"site_name"`
+	ID               uint64         `json:"id"`
+	PublicID         []byte         `json:"public_id"`
+	CompanyID        uint64         `json:"company_id"`
+	EmployeeID       uint64         `json:"employee_id"`
+	ProjectID        uint64         `json:"project_id"`
+	SiteID           uint64         `json:"site_id"`
+	AssignedByUserID sql.NullInt64  `json:"assigned_by_user_id"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
+	RoleOnSite       sql.NullString `json:"role_on_site"`
+	EmployeePublicID string         `json:"employee_public_id"`
+	EmployeeNumber   string         `json:"employee_number"`
+	EmployeeName     string         `json:"employee_name"`
+	SitePublicID     string         `json:"site_public_id"`
+	SiteName         string         `json:"site_name"`
 }
 
 func (q *Queries) ListEmployeeSiteAssignments(ctx context.Context, arg ListEmployeeSiteAssignmentsParams) ([]ListEmployeeSiteAssignmentsRow, error) {
@@ -280,6 +284,7 @@ func (q *Queries) ListEmployeeSiteAssignments(ctx context.Context, arg ListEmplo
 			&i.AssignedByUserID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RoleOnSite,
 			&i.EmployeePublicID,
 			&i.EmployeeNumber,
 			&i.EmployeeName,
@@ -552,4 +557,21 @@ func (q *Queries) ListSiteAttendanceDay(ctx context.Context, arg ListSiteAttenda
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateEmployeeSiteAssignmentRole = `-- name: UpdateEmployeeSiteAssignmentRole :exec
+UPDATE employee_site_assignments
+SET role_on_site = ?
+WHERE company_id = ? AND public_id = ?
+`
+
+type UpdateEmployeeSiteAssignmentRoleParams struct {
+	RoleOnSite sql.NullString `json:"role_on_site"`
+	CompanyID  uint64         `json:"company_id"`
+	PublicID   []byte         `json:"public_id"`
+}
+
+func (q *Queries) UpdateEmployeeSiteAssignmentRole(ctx context.Context, arg UpdateEmployeeSiteAssignmentRoleParams) error {
+	_, err := q.db.ExecContext(ctx, updateEmployeeSiteAssignmentRole, arg.RoleOnSite, arg.CompanyID, arg.PublicID)
+	return err
 }

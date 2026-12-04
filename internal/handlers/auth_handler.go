@@ -122,6 +122,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	user, err := h.q.GetUserByEmail(ctx, email)
 	if errors.Is(err, sql.ErrNoRows) {
+		slog.InfoContext(ctx, "login failed", "email", email, "reason", "unknown_user", "ip", clientIP(r))
 		httpx.WriteError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
@@ -135,17 +136,20 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	// actually costs the attacker something.
 	if user.LockedUntil.Valid && time.Now().Before(user.LockedUntil.Time) {
 		remaining := time.Until(user.LockedUntil.Time).Round(time.Second)
+		slog.WarnContext(ctx, "login failed", "email", email, "reason", "account_locked", "ip", clientIP(r))
 		httpx.WriteError(w, http.StatusLocked, "account locked, retry in "+remaining.String())
 		return
 	}
 
 	if ok, err := h.hasher.VerifyPassword(req.Password, user.PasswordHash); err != nil || !ok {
 		h.recordFailedLogin(ctx, user)
+		slog.WarnContext(ctx, "login failed", "email", email, "reason", "bad_password", "ip", clientIP(r))
 		httpx.WriteError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
 
 	if user.Status != "active" {
+		slog.WarnContext(ctx, "login failed", "email", email, "reason", "account_disabled", "ip", clientIP(r))
 		httpx.WriteError(w, http.StatusForbidden, "account is disabled")
 		return
 	}
@@ -190,6 +194,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userPublicID := publicID(user.PublicID)
+	slog.InfoContext(ctx, "login success", "email", email, "user_id", user.ID, "company", company.Name, "ip", clientIP(r))
 	_ = h.auditor.LogFromRequest(ctx, audit.ActionUserLogin, "user", userPublicID, audit.RequestContext{
 		CompanyID: company.ID,
 		UserID:    user.ID,
@@ -734,6 +739,99 @@ func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 
 	h.auditOf(r, Scope{UserID: token.UserID}, "auth.email_verified", "user", "", nil)
 	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"message": "email verified"})
+}
+
+// VerifyEmailLink handles the one-click activation link mailed to new users:
+// GET /v1/auth/verify-email?token=... It consumes the same token as the POST
+// endpoint, then redirects the browser back to the public website.
+func (h *AuthHandler) VerifyEmailLink(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	tokenStr := strings.TrimSpace(r.URL.Query().Get("token"))
+
+	redirect := func(status string) {
+		base := strings.TrimRight(os.Getenv("PUBLIC_WEB_URL"), "/")
+		if base == "" {
+			base = "http://localhost:5174"
+		}
+		http.Redirect(w, r, base+"/#email-"+status, http.StatusFound)
+	}
+
+	if tokenStr == "" {
+		redirect("failed")
+		return
+	}
+	token, err := h.q.GetAuthTokenByHash(ctx, db.GetAuthTokenByHashParams{
+		TokenHash: hashToken(tokenStr),
+		Purpose:   "verify_email",
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		redirect("failed")
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "verify-email link: lookup failed", "error", err)
+		redirect("failed")
+		return
+	}
+	if err := h.q.MarkEmailVerified(ctx, token.UserID); err != nil {
+		slog.ErrorContext(ctx, "verify-email link: mark failed", "error", err)
+		redirect("failed")
+		return
+	}
+	if err := h.q.MarkAuthTokenUsed(ctx, token.ID); err != nil {
+		slog.ErrorContext(ctx, "verify-email link: consume failed", "error", err)
+		redirect("failed")
+		return
+	}
+	h.auditOf(r, Scope{UserID: token.UserID}, "auth.email_verified", "user", "", nil)
+	slog.InfoContext(ctx, "email verified via link", "user_id", token.UserID, "ip", clientIP(r))
+	redirect("verified")
+}
+
+// ResendVerification emails a fresh activation link to the signed-in user.
+// POST /v1/auth/resend-verification — requires a session, no permission.
+func (h *AuthHandler) ResendVerification(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	user, err := h.q.GetUserByID(ctx, scope.UserID)
+	if err != nil {
+		slog.ErrorContext(ctx, "resend-verification: user lookup failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	if user.EmailVerifiedAt.Valid {
+		httpx.WriteSuccess(w, http.StatusOK, map[string]string{"message": "email already verified"})
+		return
+	}
+
+	raw, err := h.jwt.GenerateRefreshToken()
+	if err != nil {
+		httpx.WriteInternalError(w)
+		return
+	}
+	if err := h.q.CreateAuthToken(ctx, db.CreateAuthTokenParams{
+		UserID:    user.ID,
+		Purpose:   "verify_email",
+		TokenHash: hashToken(raw),
+		ExpiresAt: time.Now().Add(verifyTokenTTL),
+	}); err != nil {
+		slog.ErrorContext(ctx, "resend-verification: token create failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+
+	companyName := ""
+	if company, err := h.q.GetCompanyByID(ctx, scope.CompanyID); err == nil {
+		companyName = company.Name
+	}
+	go sendVerificationEmail(context.Background(), h.mailer, user.Email, user.FirstName, companyName, raw)
+	slog.InfoContext(ctx, "verification email resend requested", "email", user.Email, "ip", clientIP(r))
+
+	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"message": "verification email sent"})
 }
 
 // ---------------------------------------------------------------------------

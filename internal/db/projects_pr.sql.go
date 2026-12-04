@@ -76,10 +76,10 @@ func (q *Queries) CountPurchaseRequisitions(ctx context.Context, arg CountPurcha
 
 const createPurchaseRequisition = `-- name: CreatePurchaseRequisition :execresult
 
-INSERT INTO purchase_requisitions (public_id, company_id, requisition_number, project_id,
+INSERT INTO purchase_requisitions (public_id, company_id, requisition_number, project_id, site_id,
   requested_by_user_id, request_date, required_date, purpose, estimated_total, status)
 VALUES (?, ?, ?,
-  ?, ?, ?,
+  ?, ?, ?, ?,
   ?, ?, ?, 'draft')
 `
 
@@ -88,6 +88,7 @@ type CreatePurchaseRequisitionParams struct {
 	CompanyID         uint64        `json:"company_id"`
 	RequisitionNumber string        `json:"requisition_number"`
 	ProjectID         sql.NullInt64 `json:"project_id"`
+	SiteID            sql.NullInt64 `json:"site_id"`
 	RequestedByUserID uint64        `json:"requested_by_user_id"`
 	RequestDate       time.Time     `json:"request_date"`
 	RequiredDate      sql.NullTime  `json:"required_date"`
@@ -102,6 +103,7 @@ func (q *Queries) CreatePurchaseRequisition(ctx context.Context, arg CreatePurch
 		arg.CompanyID,
 		arg.RequisitionNumber,
 		arg.ProjectID,
+		arg.SiteID,
 		arg.RequestedByUserID,
 		arg.RequestDate,
 		arg.RequiredDate,
@@ -111,10 +113,10 @@ func (q *Queries) CreatePurchaseRequisition(ctx context.Context, arg CreatePurch
 }
 
 const createSiteRequestRequisition = `-- name: CreateSiteRequestRequisition :execresult
-INSERT INTO purchase_requisitions (public_id, company_id, requisition_number, project_id,
+INSERT INTO purchase_requisitions (public_id, company_id, requisition_number, project_id, site_id,
   requested_by_user_id, request_date, required_date, purpose, estimated_total, status, site_request_id)
 VALUES (?, ?, ?,
-  ?, ?, ?,
+  ?, ?, ?, ?,
   ?, ?, ?, 'draft',
   ?)
 `
@@ -124,6 +126,7 @@ type CreateSiteRequestRequisitionParams struct {
 	CompanyID         uint64        `json:"company_id"`
 	RequisitionNumber string        `json:"requisition_number"`
 	ProjectID         sql.NullInt64 `json:"project_id"`
+	SiteID            sql.NullInt64 `json:"site_id"`
 	RequestedByUserID uint64        `json:"requested_by_user_id"`
 	RequestDate       time.Time     `json:"request_date"`
 	RequiredDate      sql.NullTime  `json:"required_date"`
@@ -138,6 +141,7 @@ func (q *Queries) CreateSiteRequestRequisition(ctx context.Context, arg CreateSi
 		arg.CompanyID,
 		arg.RequisitionNumber,
 		arg.ProjectID,
+		arg.SiteID,
 		arg.RequestedByUserID,
 		arg.RequestDate,
 		arg.RequiredDate,
@@ -163,7 +167,7 @@ func (q *Queries) DeletePurchaseRequisitionLines(ctx context.Context, arg Delete
 }
 
 const getPurchaseRequisition = `-- name: GetPurchaseRequisition :one
-SELECT id, public_id, company_id, requisition_number, project_id, requested_by_user_id, request_date, required_date, purpose, estimated_total, status, approval_request_id, procurement_method, rejection_reason, created_at, updated_at, site_request_id FROM purchase_requisitions
+SELECT id, public_id, company_id, requisition_number, project_id, requested_by_user_id, request_date, required_date, purpose, estimated_total, status, approval_request_id, procurement_method, rejection_reason, created_at, updated_at, site_request_id, site_id FROM purchase_requisitions
 WHERE company_id = ? AND id = ?
 `
 
@@ -193,12 +197,13 @@ func (q *Queries) GetPurchaseRequisition(ctx context.Context, arg GetPurchaseReq
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SiteRequestID,
+		&i.SiteID,
 	)
 	return i, err
 }
 
 const getPurchaseRequisitionByPublicID = `-- name: GetPurchaseRequisitionByPublicID :one
-SELECT id, public_id, company_id, requisition_number, project_id, requested_by_user_id, request_date, required_date, purpose, estimated_total, status, approval_request_id, procurement_method, rejection_reason, created_at, updated_at, site_request_id FROM purchase_requisitions
+SELECT id, public_id, company_id, requisition_number, project_id, requested_by_user_id, request_date, required_date, purpose, estimated_total, status, approval_request_id, procurement_method, rejection_reason, created_at, updated_at, site_request_id, site_id FROM purchase_requisitions
 WHERE company_id = ? AND public_id = ?
 `
 
@@ -228,12 +233,13 @@ func (q *Queries) GetPurchaseRequisitionByPublicID(ctx context.Context, arg GetP
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SiteRequestID,
+		&i.SiteID,
 	)
 	return i, err
 }
 
 const getPurchaseRequisitionBySiteRequest = `-- name: GetPurchaseRequisitionBySiteRequest :one
-SELECT id, public_id, company_id, requisition_number, project_id, requested_by_user_id, request_date, required_date, purpose, estimated_total, status, approval_request_id, procurement_method, rejection_reason, created_at, updated_at, site_request_id FROM purchase_requisitions
+SELECT id, public_id, company_id, requisition_number, project_id, requested_by_user_id, request_date, required_date, purpose, estimated_total, status, approval_request_id, procurement_method, rejection_reason, created_at, updated_at, site_request_id, site_id FROM purchase_requisitions
 WHERE company_id = ? AND site_request_id = ?
 `
 
@@ -263,15 +269,19 @@ func (q *Queries) GetPurchaseRequisitionBySiteRequest(ctx context.Context, arg G
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SiteRequestID,
+		&i.SiteID,
 	)
 	return i, err
 }
 
 const getPurchaseRequisitionDetail = `-- name: GetPurchaseRequisitionDetail :one
-SELECT pr.id, pr.public_id, pr.company_id, pr.requisition_number, pr.project_id, pr.requested_by_user_id, pr.request_date, pr.required_date, pr.purpose, pr.estimated_total, pr.status, pr.approval_request_id, pr.procurement_method, pr.rejection_reason, pr.created_at, pr.updated_at, pr.site_request_id, p.project_number, p.name AS project_name,
+SELECT pr.id, pr.public_id, pr.company_id, pr.requisition_number, pr.project_id, pr.requested_by_user_id, pr.request_date, pr.required_date, pr.purpose, pr.estimated_total, pr.status, pr.approval_request_id, pr.procurement_method, pr.rejection_reason, pr.created_at, pr.updated_at, pr.site_request_id, pr.site_id, p.project_number, p.name AS project_name,
+  COALESCE(BIN_TO_UUID(ps.public_id), '') AS site_public_id, ps.name AS site_name,
   COALESCE(CONCAT(ul.first_name, ' ', ul.last_name), '') AS requested_by_name
 FROM purchase_requisitions pr
 LEFT JOIN projects p ON p.company_id = pr.company_id AND p.id = pr.project_id
+LEFT JOIN project_sites ps ON ps.company_id = pr.company_id
+  AND ps.project_id = pr.project_id AND ps.id = pr.site_id
 LEFT JOIN users ul ON ul.id = pr.requested_by_user_id
 WHERE pr.company_id = ? AND pr.id = ?
 `
@@ -299,8 +309,11 @@ type GetPurchaseRequisitionDetailRow struct {
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
 	SiteRequestID     sql.NullInt64  `json:"site_request_id"`
+	SiteID            sql.NullInt64  `json:"site_id"`
 	ProjectNumber     sql.NullString `json:"project_number"`
 	ProjectName       sql.NullString `json:"project_name"`
+	SitePublicID      interface{}    `json:"site_public_id"`
+	SiteName          sql.NullString `json:"site_name"`
 	RequestedByName   interface{}    `json:"requested_by_name"`
 }
 
@@ -325,8 +338,11 @@ func (q *Queries) GetPurchaseRequisitionDetail(ctx context.Context, arg GetPurch
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SiteRequestID,
+		&i.SiteID,
 		&i.ProjectNumber,
 		&i.ProjectName,
+		&i.SitePublicID,
+		&i.SiteName,
 		&i.RequestedByName,
 	)
 	return i, err
@@ -569,7 +585,8 @@ func (q *Queries) ListPurchaseRequisitionLines(ctx context.Context, arg ListPurc
 }
 
 const listPurchaseRequisitions = `-- name: ListPurchaseRequisitions :many
-SELECT pr.id, pr.public_id, pr.company_id, pr.requisition_number, pr.project_id, pr.requested_by_user_id, pr.request_date, pr.required_date, pr.purpose, pr.estimated_total, pr.status, pr.approval_request_id, pr.procurement_method, pr.rejection_reason, pr.created_at, pr.updated_at, pr.site_request_id, p.project_number, p.name AS project_name,
+SELECT pr.id, pr.public_id, pr.company_id, pr.requisition_number, pr.project_id, pr.requested_by_user_id, pr.request_date, pr.required_date, pr.purpose, pr.estimated_total, pr.status, pr.approval_request_id, pr.procurement_method, pr.rejection_reason, pr.created_at, pr.updated_at, pr.site_request_id, pr.site_id, p.project_number, p.name AS project_name,
+  COALESCE(BIN_TO_UUID(ps.public_id), '') AS site_public_id, ps.name AS site_name,
   COALESCE(CONCAT(ul.first_name, ' ', ul.last_name), '') AS requested_by_name,
   sr.request_number AS site_request_number, sr.title AS site_request_title,
   (SELECT COALESCE(BIN_TO_UUID(rfq.public_id),'') FROM rfqs rfq
@@ -580,6 +597,8 @@ SELECT pr.id, pr.public_id, pr.company_id, pr.requisition_number, pr.project_id,
   COUNT(l.id) AS line_count
 FROM purchase_requisitions pr
 LEFT JOIN projects p ON p.company_id = pr.company_id AND p.id = pr.project_id AND p.deleted_at IS NULL
+LEFT JOIN project_sites ps ON ps.company_id = pr.company_id
+  AND ps.project_id = pr.project_id AND ps.id = pr.site_id
 LEFT JOIN users ul ON ul.id = pr.requested_by_user_id
 LEFT JOIN site_requests sr ON sr.company_id = pr.company_id AND sr.id = pr.site_request_id
 LEFT JOIN purchase_requisition_lines l ON l.requisition_id = pr.id
@@ -624,8 +643,11 @@ type ListPurchaseRequisitionsRow struct {
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
 	SiteRequestID     sql.NullInt64  `json:"site_request_id"`
+	SiteID            sql.NullInt64  `json:"site_id"`
 	ProjectNumber     sql.NullString `json:"project_number"`
 	ProjectName       sql.NullString `json:"project_name"`
+	SitePublicID      interface{}    `json:"site_public_id"`
+	SiteName          sql.NullString `json:"site_name"`
 	RequestedByName   interface{}    `json:"requested_by_name"`
 	SiteRequestNumber sql.NullString `json:"site_request_number"`
 	SiteRequestTitle  sql.NullString `json:"site_request_title"`
@@ -670,8 +692,11 @@ func (q *Queries) ListPurchaseRequisitions(ctx context.Context, arg ListPurchase
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.SiteRequestID,
+			&i.SiteID,
 			&i.ProjectNumber,
 			&i.ProjectName,
+			&i.SitePublicID,
+			&i.SiteName,
 			&i.RequestedByName,
 			&i.SiteRequestNumber,
 			&i.SiteRequestTitle,
@@ -692,7 +717,7 @@ func (q *Queries) ListPurchaseRequisitions(ctx context.Context, arg ListPurchase
 }
 
 const lockPurchaseRequisitionForUpdate = `-- name: LockPurchaseRequisitionForUpdate :one
-SELECT id, public_id, company_id, requisition_number, project_id, requested_by_user_id, request_date, required_date, purpose, estimated_total, status, approval_request_id, procurement_method, rejection_reason, created_at, updated_at, site_request_id FROM purchase_requisitions
+SELECT id, public_id, company_id, requisition_number, project_id, requested_by_user_id, request_date, required_date, purpose, estimated_total, status, approval_request_id, procurement_method, rejection_reason, created_at, updated_at, site_request_id, site_id FROM purchase_requisitions
 WHERE company_id = ? AND id = ?
 FOR UPDATE
 `
@@ -723,6 +748,7 @@ func (q *Queries) LockPurchaseRequisitionForUpdate(ctx context.Context, arg Lock
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SiteRequestID,
+		&i.SiteID,
 	)
 	return i, err
 }
@@ -844,7 +870,7 @@ func (q *Queries) SetPurchaseRequisitionStatus(ctx context.Context, arg SetPurch
 
 const updatePurchaseRequisitionHeader = `-- name: UpdatePurchaseRequisitionHeader :exec
 UPDATE purchase_requisitions
-SET project_id = ?, request_date = ?,
+SET project_id = ?, site_id = ?, request_date = ?,
   required_date = ?, purpose = ?,
   estimated_total = ?, updated_at = NOW(6)
 WHERE company_id = ? AND id = ? AND status IN ('draft', 'returned')
@@ -852,6 +878,7 @@ WHERE company_id = ? AND id = ? AND status IN ('draft', 'returned')
 
 type UpdatePurchaseRequisitionHeaderParams struct {
 	ProjectID      sql.NullInt64 `json:"project_id"`
+	SiteID         sql.NullInt64 `json:"site_id"`
 	RequestDate    time.Time     `json:"request_date"`
 	RequiredDate   sql.NullTime  `json:"required_date"`
 	Purpose        string        `json:"purpose"`
@@ -863,6 +890,7 @@ type UpdatePurchaseRequisitionHeaderParams struct {
 func (q *Queries) UpdatePurchaseRequisitionHeader(ctx context.Context, arg UpdatePurchaseRequisitionHeaderParams) error {
 	_, err := q.db.ExecContext(ctx, updatePurchaseRequisitionHeader,
 		arg.ProjectID,
+		arg.SiteID,
 		arg.RequestDate,
 		arg.RequiredDate,
 		arg.Purpose,

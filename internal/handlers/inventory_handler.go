@@ -860,6 +860,15 @@ func (h *ProjectsHandler) PostStockIssue(w http.ResponseWriter, r *http.Request)
 				return err
 			}
 		}
+		stockValue, err := stockLedgerSourceValue(ctx, q, scope.CompanyID, "stock_issue", issue.ID)
+		if err != nil {
+			return err
+		}
+		if err := enqueueFinancePostingEvent(ctx, q, scope.CompanyID, "inventory_issue",
+			"stock_issue", issue.ID, stockValue, tenantNow(),
+			"Stock issue "+issue.IssueNumber, scope.UserID, issue.ProjectID, 0, 0); err != nil {
+			return err
+		}
 		return q.UpdateStockIssueStatus(ctx, db.UpdateStockIssueStatusParams{
 			Status: "issued", ApprovalRequestID: issue.ApprovalRequestID,
 			CompanyID: scope.CompanyID, ID: issue.ID,
@@ -1172,6 +1181,15 @@ func (h *ProjectsHandler) PostStockReturn(w http.ResponseWriter, r *http.Request
 			if err := postStockMovement(ctx, q, scope.CompanyID, movement); err != nil {
 				return err
 			}
+		}
+		stockValue, err := stockLedgerSourceValue(ctx, q, scope.CompanyID, "stock_return", ret.ID)
+		if err != nil {
+			return err
+		}
+		if err := enqueueFinancePostingEvent(ctx, q, scope.CompanyID, "inventory_return",
+			"stock_return", ret.ID, stockValue, tenantNow(),
+			"Stock return "+ret.ReturnNumber, scope.UserID, ret.ProjectID, 0, 0); err != nil {
+			return err
 		}
 		return q.UpdateStockReturnStatus(ctx, db.UpdateStockReturnStatusParams{
 			Status: "posted", CompanyID: scope.CompanyID, ID: ret.ID,

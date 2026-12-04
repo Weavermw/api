@@ -1,10 +1,10 @@
 -- Phase 4C: purchase requisitions (doc 7.2).
 
 -- name: CreatePurchaseRequisition :execresult
-INSERT INTO purchase_requisitions (public_id, company_id, requisition_number, project_id,
+INSERT INTO purchase_requisitions (public_id, company_id, requisition_number, project_id, site_id,
   requested_by_user_id, request_date, required_date, purpose, estimated_total, status)
 VALUES (sqlc.arg('public_id'), sqlc.arg('company_id'), sqlc.arg('requisition_number'),
-  sqlc.narg('project_id'), sqlc.arg('requested_by_user_id'), sqlc.arg('request_date'),
+  sqlc.narg('project_id'), sqlc.narg('site_id'), sqlc.arg('requested_by_user_id'), sqlc.arg('request_date'),
   sqlc.narg('required_date'), sqlc.arg('purpose'), sqlc.arg('estimated_total'), 'draft');
 
 -- name: GetPurchaseRequisition :one
@@ -17,7 +17,7 @@ WHERE company_id = sqlc.arg('company_id') AND public_id = sqlc.arg('public_id');
 
 -- name: UpdatePurchaseRequisitionHeader :exec
 UPDATE purchase_requisitions
-SET project_id = sqlc.narg('project_id'), request_date = sqlc.arg('request_date'),
+SET project_id = sqlc.narg('project_id'), site_id = sqlc.narg('site_id'), request_date = sqlc.arg('request_date'),
   required_date = sqlc.narg('required_date'), purpose = sqlc.arg('purpose'),
   estimated_total = sqlc.arg('estimated_total'), updated_at = NOW(6)
 WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id') AND status IN ('draft', 'returned');
@@ -45,6 +45,7 @@ WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id');
 
 -- name: ListPurchaseRequisitions :many
 SELECT pr.*, p.project_number, p.name AS project_name,
+  COALESCE(BIN_TO_UUID(ps.public_id), '') AS site_public_id, ps.name AS site_name,
   COALESCE(CONCAT(ul.first_name, ' ', ul.last_name), '') AS requested_by_name,
   sr.request_number AS site_request_number, sr.title AS site_request_title,
   (SELECT COALESCE(BIN_TO_UUID(rfq.public_id),'') FROM rfqs rfq
@@ -55,6 +56,8 @@ SELECT pr.*, p.project_number, p.name AS project_name,
   COUNT(l.id) AS line_count
 FROM purchase_requisitions pr
 LEFT JOIN projects p ON p.company_id = pr.company_id AND p.id = pr.project_id AND p.deleted_at IS NULL
+LEFT JOIN project_sites ps ON ps.company_id = pr.company_id
+  AND ps.project_id = pr.project_id AND ps.id = pr.site_id
 LEFT JOIN users ul ON ul.id = pr.requested_by_user_id
 LEFT JOIN site_requests sr ON sr.company_id = pr.company_id AND sr.id = pr.site_request_id
 LEFT JOIN purchase_requisition_lines l ON l.requisition_id = pr.id
@@ -142,9 +145,12 @@ ORDER BY r.request_number, l.line_no;
 
 -- name: GetPurchaseRequisitionDetail :one
 SELECT pr.*, p.project_number, p.name AS project_name,
+  COALESCE(BIN_TO_UUID(ps.public_id), '') AS site_public_id, ps.name AS site_name,
   COALESCE(CONCAT(ul.first_name, ' ', ul.last_name), '') AS requested_by_name
 FROM purchase_requisitions pr
 LEFT JOIN projects p ON p.company_id = pr.company_id AND p.id = pr.project_id
+LEFT JOIN project_sites ps ON ps.company_id = pr.company_id
+  AND ps.project_id = pr.project_id AND ps.id = pr.site_id
 LEFT JOIN users ul ON ul.id = pr.requested_by_user_id
 WHERE pr.company_id = sqlc.arg('company_id') AND pr.id = sqlc.arg('id');
 
@@ -153,9 +159,9 @@ SELECT * FROM purchase_requisitions
 WHERE company_id = sqlc.arg('company_id') AND site_request_id = sqlc.arg('site_request_id');
 
 -- name: CreateSiteRequestRequisition :execresult
-INSERT INTO purchase_requisitions (public_id, company_id, requisition_number, project_id,
+INSERT INTO purchase_requisitions (public_id, company_id, requisition_number, project_id, site_id,
   requested_by_user_id, request_date, required_date, purpose, estimated_total, status, site_request_id)
 VALUES (sqlc.arg('public_id'), sqlc.arg('company_id'), sqlc.arg('requisition_number'),
-  sqlc.narg('project_id'), sqlc.arg('requested_by_user_id'), sqlc.arg('request_date'),
+  sqlc.narg('project_id'), sqlc.narg('site_id'), sqlc.arg('requested_by_user_id'), sqlc.arg('request_date'),
   sqlc.narg('required_date'), sqlc.arg('purpose'), sqlc.arg('estimated_total'), 'draft',
   sqlc.arg('site_request_id'));

@@ -170,10 +170,29 @@ SELECT * FROM posting_events WHERE company_id = ? AND event_type = ? AND source_
 -- name: ListPendingPostingEvents :many
 SELECT * FROM posting_events WHERE status = 'pending' ORDER BY id LIMIT ?;
 
+-- name: ListRunnablePostingEvents :many
+SELECT pe.*
+FROM posting_events pe
+WHERE pe.status = 'pending'
+  AND EXISTS (
+    SELECT 1 FROM posting_rules pr
+    WHERE pr.company_id = pe.company_id
+      AND pr.event_type = pe.event_type
+      AND pr.is_active = 1
+  )
+ORDER BY pe.id
+LIMIT ?
+FOR UPDATE SKIP LOCKED;
+
 -- name: SetPostingEventStatus :exec
 UPDATE posting_events SET status = ?, journal_entry_id = ?, error = ?, attempts = attempts + 1,
     processed_at = IF(? = 'pending', NULL, CURRENT_TIMESTAMP(6))
 WHERE id = ?;
+
+-- name: RetryFailedPostingEventsForRule :exec
+UPDATE posting_events
+SET status = 'pending', journal_entry_id = NULL, error = NULL, processed_at = NULL
+WHERE company_id = ? AND event_type = ? AND status = 'failed';
 
 -- name: ListPostingRules :many
 SELECT * FROM posting_rules WHERE company_id = sqlc.arg('company_id') AND (sqlc.arg('event_type') = '' OR event_type = sqlc.arg('event_type')) AND is_active = 1;
@@ -192,6 +211,9 @@ SELECT * FROM bank_accounts WHERE company_id = sqlc.arg('company_id') AND (sqlc.
 
 -- name: GetBankAccountByPublicID :one
 SELECT * FROM bank_accounts WHERE company_id = ? AND public_id = ?;
+
+-- name: GetBankAccountByID :one
+SELECT * FROM bank_accounts WHERE company_id = ? AND id = ?;
 
 -- name: CreateBankAccount :execresult
 INSERT INTO bank_accounts (public_id, company_id, account_kind, name, bank_name,
@@ -233,6 +255,18 @@ WHERE company_id = ? AND id = ?;
 UPDATE finance_payment_batches SET status = ?, approved_by_user_id = ?, released_by_user_id = ?,
     released_at = ?, confirmed_at = ?
 WHERE company_id = ? AND id = ?;
+
+-- name: ApprovePaymentBatch :execresult
+UPDATE finance_payment_batches
+SET status = 'approved', approved_by_user_id = ?
+WHERE company_id = ? AND id = ? AND status = 'draft'
+  AND prepared_by_user_id <> ?;
+
+-- name: ReleaseApprovedPaymentBatch :execresult
+UPDATE finance_payment_batches
+SET status = 'released', released_by_user_id = ?, released_at = ?, confirmed_at = NULL
+WHERE company_id = ? AND id = ? AND status = 'approved'
+  AND approved_by_user_id IS NOT NULL;
 
 -- name: ListPaymentsInBatch :many
 SELECT p.*, s.name AS supplier_name
@@ -356,6 +390,10 @@ UPDATE client_invoices SET status = ?, eis_reference = ?, eis_qr_data = ?,
     eis_submitted_at = ?, eis_status = ?
 WHERE company_id = ? AND id = ?;
 
+-- name: IssueClientInvoice :execresult
+UPDATE client_invoices SET status = 'issued'
+WHERE company_id = ? AND id = ? AND status = 'draft';
+
 -- Client receipts ---------------------------------------------------------------
 
 -- name: ListClientReceipts :many
@@ -388,6 +426,12 @@ JOIN catalog_items ci ON ci.company_id = sl.company_id AND ci.id = sl.catalog_it
 WHERE sl.company_id = sqlc.arg('company_id') AND sl.project_id = sqlc.arg('project_id')
 ORDER BY sl.posted_at DESC
 LIMIT ? OFFSET ?;
+
+-- name: ListStockLedgerCostsBySource :many
+SELECT total_cost
+FROM stock_ledger
+WHERE company_id = ? AND source_type = ? AND source_id = ?
+ORDER BY id;
 
 -- name: NextPaymentBatchSeq :one
 SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(batch_number, '-', -1) AS UNSIGNED)), 0) + 1 AS next_no

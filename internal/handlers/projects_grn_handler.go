@@ -704,6 +704,19 @@ func (h *ProjectsHandler) PostGoodsReceipt(w http.ResponseWriter, r *http.Reques
 		}); err != nil {
 			return err
 		}
+		stockValue, err := stockLedgerSourceValue(ctx, q, scope.CompanyID, "goods_receipt", locked.ID)
+		if err != nil {
+			return err
+		}
+		projectID := uint64(0)
+		if locked.ProjectID.Valid {
+			projectID = uint64(locked.ProjectID.Int64)
+		}
+		if err := enqueueFinancePostingEvent(ctx, q, scope.CompanyID, "inventory_receipt",
+			"goods_receipt", locked.ID, stockValue, locked.ReceivedDate,
+			"Goods receipt "+locked.GrnNumber, scope.UserID, projectID, 0, 0); err != nil {
+			return err
+		}
 
 		poLines, err := q.ListPurchaseOrderLines(ctx, db.ListPurchaseOrderLinesParams{
 			CompanyID: scope.CompanyID, PoID: po.ID,
