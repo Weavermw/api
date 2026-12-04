@@ -155,7 +155,10 @@ func main() {
 		Debug:            false,
 	})
 
-	port := os.Getenv("SERVER_PORT")
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = os.Getenv("SERVER_PORT")
+	}
 	if port == "" {
 		port = "8000"
 	}
