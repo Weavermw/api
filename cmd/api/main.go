@@ -16,6 +16,7 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/rs/cors"
 
+	migrationfiles "github.com/konzani/buildflow/db/migrations"
 	"github.com/konzani/buildflow/internal/audit"
 	"github.com/konzani/buildflow/internal/auth"
 	"github.com/konzani/buildflow/internal/db"
@@ -296,8 +297,9 @@ func runMigrations() error {
 		return fmt.Errorf("failed to set dialect: %w", err)
 	}
 
-	migrationsDir := "db/migrations"
-	slog.Info("Running migrations", "directory", migrationsDir)
+	goose.SetBaseFS(migrationfiles.FS)
+	migrationsDir := "."
+	slog.Info("Running embedded migrations")
 
 	if err := goose.Up(db, migrationsDir); err != nil {
 		return fmt.Errorf("failed to run migrations: %w", err)
