@@ -64,7 +64,7 @@ type UploadSettings struct {
 }
 
 // NewStore bundles the dependencies every handler shares. The returned type is
-// unexported on purpose: handlers embed it, and cmd/api builds it once.
+// unexported on purpose: handlers embed it, and main builds it once.
 func NewStore(q *db.Queries, sqlDB *sql.DB, hasher *auth.PasswordHasher, jwt *auth.JWTManager, auditor *audit.Auditor, permissions *rbac.Service, objects storage.Store, uploads UploadSettings, hrFields *hrsec.FieldCipher) store {
 	return store{q: q, sqlDB: sqlDB, hasher: hasher, jwt: jwt, auditor: auditor, rbac: permissions,
 		objects: objects, uploads: uploads, hrFields: hrFields, mailer: mail.New()}

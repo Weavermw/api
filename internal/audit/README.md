@@ -13,7 +13,7 @@ The audit service is located in `internal/audit/audit.go` and provides:
 
 ## Initialization
 
-The auditor is initialized in `cmd/api/main.go`:
+The auditor is initialized in `main.go`:
 
 ```go
 auditor := audit.NewAuditor(queries)

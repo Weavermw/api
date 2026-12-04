@@ -84,7 +84,7 @@ func NewFieldCipher(hexKey string) (*FieldCipher, error) {
 // DeriveKey turns any secret into a deterministic 32-byte hex key. It exists for
 // development, where requiring a generated key would mean every fresh clone of the
 // repository refuses to boot. The caller is expected to say out loud, in a log line,
-// that the fallback is in use - see cmd/api.
+// that the fallback is in use - see main.go.
 func DeriveKey(secret string) string {
 	sum := sha256.Sum256([]byte("buildflow-hr-fields|" + secret))
 	return hex.EncodeToString(sum[:])

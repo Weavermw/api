@@ -148,8 +148,13 @@ func main() {
 	routes.RegisterRoutes(mux, api, authMiddleware, rbacService)
 
 	// CORS configuration
+	allowedOrigins, err := parseCORSAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"))
+	if err != nil {
+		logger.Error("Invalid CORS configuration", "error", err)
+		os.Exit(1)
+	}
 	c := cors.New(cors.Options{
-		AllowedOrigins:   []string{"http://localhost:5173", "http://wails.localhost:*", "http://localhost:*"},
+		AllowedOrigins:   allowedOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Origin", "Content-Type", "Authorization"},
 		AllowCredentials: true,
@@ -314,4 +319,19 @@ func getEnv(key, defaultValue string) string {
 		return value
 	}
 	return defaultValue
+}
+
+func parseCORSAllowedOrigins(value string) ([]string, error) {
+	if strings.TrimSpace(value) == "" {
+		return []string{"http://localhost:5173", "http://wails.localhost:*", "http://localhost:*"}, nil
+	}
+
+	origins := strings.Split(value, ",")
+	for i := range origins {
+		origins[i] = strings.TrimSpace(origins[i])
+		if origins[i] == "" {
+			return nil, fmt.Errorf("CORS_ALLOWED_ORIGINS contains an empty entry")
+		}
+	}
+	return origins, nil
 }

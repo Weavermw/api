@@ -2,15 +2,15 @@
 
 # Build the API server
 build:
-	go build -o bin/api ./cmd/api
+	go build -o bin/api .
 
 # Run the API server (preserves data)
 run:
-	go run ./cmd/api
+	go run .
 
 # Run the API server with data reset (for development)
 run-dev:
-	DROP_TABLES=true go run ./cmd/api
+	DROP_TABLES=true go run .
 
 # Run tests
 test:
