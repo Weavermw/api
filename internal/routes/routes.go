@@ -42,6 +42,13 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
 	})
+	// Platform health checks hit /; answer 200 with a service descriptor so the
+	// app is never marked down for a missing route.
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"service":"buildflow-api","status":"ok"}`))
+	})
 
 	// --- Public ---------------------------------------------------------------
 	// No token here by design: registration, sign-in and recovery are how a
