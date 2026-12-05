@@ -180,7 +180,7 @@ This invitation expires in %d days. If you weren't expecting this, you can ignor
 }
 
 // TaskAssignedEmail notifies a team member they have been given a task.
-func TaskAssignedEmail(firstName, taskTitle, projectName, assignedBy, dueDate string) (subject, textBody, htmlBody string) {
+func TaskAssignedEmail(firstName, taskTitle, projectName, assignedBy, dueDate string, documentRequired bool) (subject, textBody, htmlBody string) {
 	subject = "New task assigned: " + taskTitle
 	greeting := "Hi"
 	if strings.TrimSpace(firstName) != "" {
@@ -195,6 +195,10 @@ func TaskAssignedEmail(firstName, taskTitle, projectName, assignedBy, dueDate st
 	if due != "" {
 		dueLine = "Due date: " + due + "\n"
 	}
+	docLabel := "No"
+	if documentRequired {
+		docLabel = "Yes"
+	}
 
 	textBody = fmt.Sprintf(`%s,
 
@@ -203,10 +207,11 @@ func TaskAssignedEmail(firstName, taskTitle, projectName, assignedBy, dueDate st
 Task: %s
 Project: %s
 Assigned by: %s
-%s
+%sDocument required: %s
+
 Log in to Weaver360 to view the details and upload any required documents.
 
-— The Weaver360 team`, greeting, assignedBy, project, taskTitle, project, assignedBy, dueLine)
+— The Weaver360 team`, greeting, assignedBy, project, taskTitle, project, assignedBy, dueLine, docLabel)
 
 	htmlBody = fmt.Sprintf(`<!DOCTYPE html>
 <html><body style="margin:0;padding:0;background:#f4f6f5;font-family:Arial,Helvetica,sans-serif;">
@@ -228,6 +233,8 @@ Log in to Weaver360 to view the details and upload any required documents.
               <div style="font-size:12px;color:#8a9a92;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">Assigned by</div>
               <div style="font-size:14px;color:#4a5a52;margin-bottom:12px;">%s</div>
               %s
+              <div style="font-size:12px;color:#8a9a92;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">Document required</div>
+              <div style="font-size:14px;font-weight:bold;color:%s;">%s</div>
             </td></tr>
           </table>
           <p style="margin:0;color:#8a9a92;font-size:13px;line-height:1.6;">Log in to Weaver360 to view the task details and upload any required documents.</p>
@@ -243,7 +250,9 @@ Log in to Weaver360 to view the details and upload any required documents.
 			if due == "" {
 				return ""
 			}
-			return fmt.Sprintf(`<div style="font-size:12px;color:#8a9a92;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">Due date</div><div style="font-size:14px;color:#4a5a52;">%s</div>`, due)
-		}())
+			return fmt.Sprintf(`<div style="font-size:12px;color:#8a9a92;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">Due date</div><div style="font-size:14px;color:#4a5a52;margin-bottom:12px;">%s</div>`, due)
+		}(),
+		map[bool]string{true: "#b45309", false: "#4a5a52"}[documentRequired],
+		map[bool]string{true: "Yes — upload the deliverable on the task", false: "No"}[documentRequired])
 	return subject, textBody, htmlBody
 }

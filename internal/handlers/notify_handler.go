@@ -20,13 +20,14 @@ func (h *ProjectsHandler) NotifyTaskAssigned(w http.ResponseWriter, r *http.Requ
 		FirstName   string `json:"first_name"`
 		TaskTitle   string `json:"task_title"`
 		ProjectName string `json:"project_name"`
-		AssignedBy  string `json:"assigned_by"`
-		DueDate     string `json:"due_date"`
+		AssignedBy        string `json:"assigned_by"`
+		DueDate           string `json:"due_date"`
+		DocumentRequired  bool   `json:"document_required"`
 	}
 	if !decodeBody(w, r, &req) || req.Email == "" || req.TaskTitle == "" {
 		return
 	}
-	subject, text, html := mail.TaskAssignedEmail(req.FirstName, req.TaskTitle, req.ProjectName, req.AssignedBy, req.DueDate)
+	subject, text, html := mail.TaskAssignedEmail(req.FirstName, req.TaskTitle, req.ProjectName, req.AssignedBy, req.DueDate, req.DocumentRequired)
 	slog.Info("sending task assignment email", "to", req.Email, "task", req.TaskTitle)
 	go func() {
 		if err := h.mailer.SendHTML(req.Email, subject, text, html); err != nil {
