@@ -124,3 +124,20 @@ WHERE cm.company_id = sqlc.arg('company_id')
 SELECT COUNT(*) AS total
 FROM company_members cm
 WHERE cm.company_id = ? AND cm.role_id = ? AND cm.status IN ('active', 'invited');
+
+-- name: ListActiveMemberEmailsByRoleCode :many
+SELECT u.email, u.first_name, u.last_name
+FROM company_members cm
+JOIN roles r ON r.id = cm.role_id
+JOIN users u ON u.id = cm.user_id
+WHERE cm.company_id = sqlc.arg('company_id')
+  AND cm.status = 'active'
+  AND r.code = sqlc.arg('role_code');
+
+-- name: ListActiveMemberEmailsByRoleID :many
+SELECT u.email, u.first_name, u.last_name
+FROM company_members cm
+JOIN users u ON u.id = cm.user_id
+WHERE cm.company_id = sqlc.arg('company_id')
+  AND cm.status = 'active'
+  AND cm.role_id = sqlc.arg('role_id');

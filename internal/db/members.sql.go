@@ -365,6 +365,93 @@ func (q *Queries) GetMemberScope(ctx context.Context, arg GetMemberScopeParams) 
 	return i, err
 }
 
+const listActiveMemberEmailsByRoleCode = `-- name: ListActiveMemberEmailsByRoleCode :many
+SELECT u.email, u.first_name, u.last_name
+FROM company_members cm
+JOIN roles r ON r.id = cm.role_id
+JOIN users u ON u.id = cm.user_id
+WHERE cm.company_id = ?
+  AND cm.status = 'active'
+  AND r.code = ?
+`
+
+type ListActiveMemberEmailsByRoleCodeParams struct {
+	CompanyID uint64 `json:"company_id"`
+	RoleCode  string `json:"role_code"`
+}
+
+type ListActiveMemberEmailsByRoleCodeRow struct {
+	Email     string `json:"email"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+}
+
+func (q *Queries) ListActiveMemberEmailsByRoleCode(ctx context.Context, arg ListActiveMemberEmailsByRoleCodeParams) ([]ListActiveMemberEmailsByRoleCodeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveMemberEmailsByRoleCode, arg.CompanyID, arg.RoleCode)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveMemberEmailsByRoleCodeRow{}
+	for rows.Next() {
+		var i ListActiveMemberEmailsByRoleCodeRow
+		if err := rows.Scan(&i.Email, &i.FirstName, &i.LastName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActiveMemberEmailsByRoleID = `-- name: ListActiveMemberEmailsByRoleID :many
+SELECT u.email, u.first_name, u.last_name
+FROM company_members cm
+JOIN users u ON u.id = cm.user_id
+WHERE cm.company_id = ?
+  AND cm.status = 'active'
+  AND cm.role_id = ?
+`
+
+type ListActiveMemberEmailsByRoleIDParams struct {
+	CompanyID uint64 `json:"company_id"`
+	RoleID    uint64 `json:"role_id"`
+}
+
+type ListActiveMemberEmailsByRoleIDRow struct {
+	Email     string `json:"email"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+}
+
+func (q *Queries) ListActiveMemberEmailsByRoleID(ctx context.Context, arg ListActiveMemberEmailsByRoleIDParams) ([]ListActiveMemberEmailsByRoleIDRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveMemberEmailsByRoleID, arg.CompanyID, arg.RoleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveMemberEmailsByRoleIDRow{}
+	for rows.Next() {
+		var i ListActiveMemberEmailsByRoleIDRow
+		if err := rows.Scan(&i.Email, &i.FirstName, &i.LastName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCompanyMembers = `-- name: ListCompanyMembers :many
 SELECT cm.public_id, cm.job_title, cm.status, cm.joined_at, cm.created_at, cm.updated_at,
        u.public_id AS user_public_id, u.email AS user_email, u.status AS user_status,

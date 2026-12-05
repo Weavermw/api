@@ -14,6 +14,7 @@ import (
 
 	"github.com/konzani/buildflow/internal/db"
 	"github.com/konzani/buildflow/internal/httpx"
+	"github.com/konzani/buildflow/internal/mail"
 	"github.com/konzani/buildflow/internal/rbac"
 )
 
@@ -1277,7 +1278,50 @@ func (h *ProjectsHandler) SendSiteRequest(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.auditOf(r, scope, ActionSiteRequestSend, EntitySiteRequest, publicID(project.PublicID), nil)
+	h.notifyProcurementSiteRequest(r, scope, project, sr)
 	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"status": "sent"})
+}
+
+// notifyProcurementSiteRequest emails every active member holding the
+// procurement role that a site request was sent their way. Fire-and-forget:
+// a mail failure never fails the send itself.
+func (h *ProjectsHandler) notifyProcurementSiteRequest(r *http.Request, scope Scope, project db.GetProjectByPublicIDRow, sr db.SiteRequest) {
+	if h.mailer == nil || !h.mailer.Enabled() {
+		return
+	}
+	ctx := r.Context()
+	recipients, err := h.q.ListActiveMemberEmailsByRoleCode(ctx, db.ListActiveMemberEmailsByRoleCodeParams{
+		CompanyID: scope.CompanyID, RoleCode: "procurement",
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "site request notify: member lookup failed", "error", err)
+		return
+	}
+	if len(recipients) == 0 {
+		return
+	}
+	siteName := ""
+	if site, err := h.q.GetProjectSite(ctx, db.GetProjectSiteParams{CompanyID: scope.CompanyID, ID: sr.SiteID}); err == nil {
+		siteName = site.Name
+	}
+	requester := ""
+	if u, err := h.q.GetUserByID(ctx, sr.RequestedByUserID); err == nil {
+		requester = strings.TrimSpace(u.FirstName + " " + u.LastName)
+	}
+	neededBy := ""
+	if sr.RequiredBy.Valid {
+		neededBy = sr.RequiredBy.Time.Format("2006-01-02")
+	}
+	go func() {
+		for _, rec := range recipients {
+			subject, text, html := mail.SiteRequestSentEmail(rec.FirstName, sr.Title, sr.RequestNumber, project.Name, siteName, sr.RequestType, neededBy, requester)
+			if err := h.mailer.SendHTML(rec.Email, subject, text, html); err != nil {
+				slog.ErrorContext(ctx, "site request procurement email failed", "error", err, "to", rec.Email)
+				continue
+			}
+			slog.InfoContext(ctx, "site request procurement email sent", "to", rec.Email, "request", sr.RequestNumber)
+		}
+	}()
 }
 
 // DeliverSiteRequest POST .../site-requests/{request_public_id}/deliver

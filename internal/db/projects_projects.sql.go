@@ -753,6 +753,51 @@ func (q *Queries) HasActiveProjectRole(ctx context.Context, arg HasActiveProject
 	return matched, err
 }
 
+const listProjectMemberEmailsByRole = `-- name: ListProjectMemberEmailsByRole :many
+SELECT DISTINCT u.email, u.first_name, u.last_name
+FROM project_members pm
+JOIN users u ON u.id = pm.user_id
+WHERE pm.company_id = ?
+  AND pm.project_id = ?
+  AND pm.project_role = ?
+  AND (pm.end_date IS NULL OR pm.end_date >= CURDATE())
+`
+
+type ListProjectMemberEmailsByRoleParams struct {
+	CompanyID   uint64 `json:"company_id"`
+	ProjectID   uint64 `json:"project_id"`
+	ProjectRole string `json:"project_role"`
+}
+
+type ListProjectMemberEmailsByRoleRow struct {
+	Email     string `json:"email"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+}
+
+func (q *Queries) ListProjectMemberEmailsByRole(ctx context.Context, arg ListProjectMemberEmailsByRoleParams) ([]ListProjectMemberEmailsByRoleRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProjectMemberEmailsByRole, arg.CompanyID, arg.ProjectID, arg.ProjectRole)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProjectMemberEmailsByRoleRow{}
+	for rows.Next() {
+		var i ListProjectMemberEmailsByRoleRow
+		if err := rows.Scan(&i.Email, &i.FirstName, &i.LastName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectMembers = `-- name: ListProjectMembers :many
 
 SELECT pm.id, pm.public_id, pm.company_id, pm.project_id, pm.user_id, pm.project_role, pm.start_date, pm.end_date, pm.created_at, pm.updated_at, u.public_id AS user_public_id,

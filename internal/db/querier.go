@@ -914,6 +914,8 @@ type Querier interface {
 	// The picker in the upload dialog only offers active types, and the whole list
 	// is small enough to return without paging.
 	ListActiveDocumentTypes(ctx context.Context, companyID uint64) ([]ListActiveDocumentTypesRow, error)
+	ListActiveMemberEmailsByRoleCode(ctx context.Context, arg ListActiveMemberEmailsByRoleCodeParams) ([]ListActiveMemberEmailsByRoleCodeRow, error)
+	ListActiveMemberEmailsByRoleID(ctx context.Context, arg ListActiveMemberEmailsByRoleIDParams) ([]ListActiveMemberEmailsByRoleIDRow, error)
 	ListActivePaySetupsForGroup(ctx context.Context, arg ListActivePaySetupsForGroupParams) ([]ListActivePaySetupsForGroupRow, error)
 	// Platform admin: all tenants -------------------------------------------------
 	ListAllCompanies(ctx context.Context, arg ListAllCompaniesParams) ([]ListAllCompaniesRow, error)
@@ -1158,6 +1160,7 @@ type Querier interface {
 	// Probation ending is the same question asked of a different date column.
 	ListProbationsEndingBefore(ctx context.Context, arg ListProbationsEndingBeforeParams) ([]ListProbationsEndingBeforeRow, error)
 	ListProcurementPolicyRules(ctx context.Context, companyID uint64) ([]ProcurementPolicyRule, error)
+	ListProjectMemberEmailsByRole(ctx context.Context, arg ListProjectMemberEmailsByRoleParams) ([]ListProjectMemberEmailsByRoleRow, error)
 	// Members
 	ListProjectMembers(ctx context.Context, arg ListProjectMembersParams) ([]ListProjectMembersRow, error)
 	// Phases

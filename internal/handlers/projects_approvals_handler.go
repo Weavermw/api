@@ -900,6 +900,9 @@ func (h *ProjectsHandler) decideApproval(w http.ResponseWriter, r *http.Request,
 
 	h.auditOf(r, scope, ActionApprovalDecide, EntityApprovalReq, publicID(acted.PublicID),
 		map[string]interface{}{"decision": decision, "entity_type": acted.EntityType})
+	if finalStatus != "pending" && finalStatus != "" && acted.EntityType == ApprovalEntityPurchaseRequisition {
+		h.notifyApprovalOutcome(ctx, scope, acted, finalStatus, req.Comment)
+	}
 	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"status": finalStatus})
 }
 

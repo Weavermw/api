@@ -950,6 +950,7 @@ func (h *ProjectsHandler) SubmitRequisition(w http.ResponseWriter, r *http.Reque
 	}
 
 	var approvalPublic, outcome string
+	var approvalReq db.ApprovalRequest
 	err := db.Transact(ctx, h.sqlDB, func(q *db.Queries) error {
 		stored, err := q.GetPurchaseRequisition(ctx, db.GetPurchaseRequisitionParams{
 			CompanyID: scope.CompanyID, ID: pr.ID,
@@ -1005,6 +1006,7 @@ func (h *ProjectsHandler) SubmitRequisition(w http.ResponseWriter, r *http.Reque
 		if err != nil {
 			return err
 		}
+		approvalReq = request
 		outcome = request.Status
 		if request.Status != "approved" {
 			if err := q.SetPurchaseRequisitionApprovalRequest(ctx, db.SetPurchaseRequisitionApprovalRequestParams{
@@ -1032,6 +1034,9 @@ func (h *ProjectsHandler) SubmitRequisition(w http.ResponseWriter, r *http.Reque
 	}
 	h.auditOf(r, scope, ActionPRSubmit, EntityPurchaseRequisition, publicID(pr.PublicID),
 		map[string]interface{}{"approval": approvalPublic})
+	if approvalReq.Status == "pending" {
+		h.notifyApprovalRequested(ctx, scope, approvalReq)
+	}
 	httpx.WriteSuccess(w, http.StatusOK, map[string]string{
 		"status": outcome, "approval_request_id": approvalPublic,
 	})

@@ -251,3 +251,12 @@ WHERE company_id = sqlc.arg('company_id') AND public_id = sqlc.arg('public_id');
 -- name: GetProjectPhaseByPublicID :one
 SELECT * FROM project_phases
 WHERE company_id = sqlc.arg('company_id') AND public_id = sqlc.arg('public_id');
+
+-- name: ListProjectMemberEmailsByRole :many
+SELECT DISTINCT u.email, u.first_name, u.last_name
+FROM project_members pm
+JOIN users u ON u.id = pm.user_id
+WHERE pm.company_id = sqlc.arg('company_id')
+  AND pm.project_id = sqlc.arg('project_id')
+  AND pm.project_role = sqlc.arg('project_role')
+  AND (pm.end_date IS NULL OR pm.end_date >= CURDATE());
