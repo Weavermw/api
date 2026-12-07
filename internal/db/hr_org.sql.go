@@ -29,6 +29,32 @@ func (q *Queries) ClearDefaultPensionFunds(ctx context.Context, arg ClearDefault
 	return err
 }
 
+const closePensionFundRate = `-- name: ClosePensionFundRate :exec
+UPDATE pension_fund_rates
+SET effective_to = ?
+WHERE company_id = ? AND id = ?
+  AND (effective_to IS NULL OR effective_to > ?)
+`
+
+type ClosePensionFundRateParams struct {
+	NewEffectiveTo     sql.NullTime `json:"new_effective_to"`
+	CompanyID          uint64       `json:"company_id"`
+	ID                 uint64       `json:"id"`
+	CompareEffectiveTo sql.NullTime `json:"compare_effective_to"`
+}
+
+// A newer version closes the window of the terms it supersedes; the row stays
+// so payroll history keeps resolving what was in force on its pay date.
+func (q *Queries) ClosePensionFundRate(ctx context.Context, arg ClosePensionFundRateParams) error {
+	_, err := q.db.ExecContext(ctx, closePensionFundRate,
+		arg.NewEffectiveTo,
+		arg.CompanyID,
+		arg.ID,
+		arg.CompareEffectiveTo,
+	)
+	return err
+}
+
 const countDepartments = `-- name: CountDepartments :one
 SELECT COUNT(*) AS total
 FROM departments d
@@ -339,6 +365,48 @@ func (q *Queries) GetDepartmentByPublicID(ctx context.Context, arg GetDepartment
 	return i, err
 }
 
+const getEffectivePensionFundRate = `-- name: GetEffectivePensionFundRate :one
+SELECT id, public_id, company_id, pension_fund_id, effective_from, effective_to, employee_rate, employer_rate, employee_amount, employer_amount, source_note, status, created_at, updated_at FROM pension_fund_rates
+WHERE company_id = ? AND pension_fund_id = ?
+  AND status = 'active' AND effective_from <= ?
+  AND (effective_to IS NULL OR effective_to >= ?)
+ORDER BY effective_from DESC LIMIT 1
+`
+
+type GetEffectivePensionFundRateParams struct {
+	CompanyID     uint64       `json:"company_id"`
+	PensionFundID uint64       `json:"pension_fund_id"`
+	EffectiveFrom time.Time    `json:"effective_from"`
+	EffectiveTo   sql.NullTime `json:"effective_to"`
+}
+
+func (q *Queries) GetEffectivePensionFundRate(ctx context.Context, arg GetEffectivePensionFundRateParams) (PensionFundRate, error) {
+	row := q.db.QueryRowContext(ctx, getEffectivePensionFundRate,
+		arg.CompanyID,
+		arg.PensionFundID,
+		arg.EffectiveFrom,
+		arg.EffectiveTo,
+	)
+	var i PensionFundRate
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CompanyID,
+		&i.PensionFundID,
+		&i.EffectiveFrom,
+		&i.EffectiveTo,
+		&i.EmployeeRate,
+		&i.EmployerRate,
+		&i.EmployeeAmount,
+		&i.EmployerAmount,
+		&i.SourceNote,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getEffectiveStatutoryRate = `-- name: GetEffectiveStatutoryRate :one
 SELECT code, value, unit, effective_from, effective_to, notes
 FROM statutory_rates
@@ -530,6 +598,38 @@ func (q *Queries) GetPensionFundByPublicID(ctx context.Context, arg GetPensionFu
 	return i, err
 }
 
+const getPensionFundRateByPublicID = `-- name: GetPensionFundRateByPublicID :one
+SELECT id, public_id, company_id, pension_fund_id, effective_from, effective_to, employee_rate, employer_rate, employee_amount, employer_amount, source_note, status, created_at, updated_at FROM pension_fund_rates
+WHERE company_id = ? AND public_id = ?
+`
+
+type GetPensionFundRateByPublicIDParams struct {
+	CompanyID uint64 `json:"company_id"`
+	PublicID  []byte `json:"public_id"`
+}
+
+func (q *Queries) GetPensionFundRateByPublicID(ctx context.Context, arg GetPensionFundRateByPublicIDParams) (PensionFundRate, error) {
+	row := q.db.QueryRowContext(ctx, getPensionFundRateByPublicID, arg.CompanyID, arg.PublicID)
+	var i PensionFundRate
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CompanyID,
+		&i.PensionFundID,
+		&i.EffectiveFrom,
+		&i.EffectiveTo,
+		&i.EmployeeRate,
+		&i.EmployerRate,
+		&i.EmployeeAmount,
+		&i.EmployerAmount,
+		&i.SourceNote,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getPositionByID = `-- name: GetPositionByID :one
 SELECT id, public_id, company_id, department_id, code, title, grade, default_pay_basis, min_rate, max_rate, is_active, created_at, updated_at FROM job_positions
 WHERE company_id = ? AND id = ?
@@ -706,6 +806,44 @@ func (q *Queries) InsertPensionFund(ctx context.Context, arg InsertPensionFundPa
 		arg.Contact,
 		arg.IsDefault,
 		arg.IsActive,
+	)
+}
+
+const insertPensionFundRate = `-- name: InsertPensionFundRate :execresult
+INSERT INTO pension_fund_rates (
+  public_id, company_id, pension_fund_id, effective_from, effective_to,
+  employee_rate, employer_rate, employee_amount, employer_amount,
+  source_note, status)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertPensionFundRateParams struct {
+	PublicID       []byte         `json:"public_id"`
+	CompanyID      uint64         `json:"company_id"`
+	PensionFundID  uint64         `json:"pension_fund_id"`
+	EffectiveFrom  time.Time      `json:"effective_from"`
+	EffectiveTo    sql.NullTime   `json:"effective_to"`
+	EmployeeRate   sql.NullString `json:"employee_rate"`
+	EmployerRate   sql.NullString `json:"employer_rate"`
+	EmployeeAmount sql.NullString `json:"employee_amount"`
+	EmployerAmount sql.NullString `json:"employer_amount"`
+	SourceNote     sql.NullString `json:"source_note"`
+	Status         string         `json:"status"`
+}
+
+func (q *Queries) InsertPensionFundRate(ctx context.Context, arg InsertPensionFundRateParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, insertPensionFundRate,
+		arg.PublicID,
+		arg.CompanyID,
+		arg.PensionFundID,
+		arg.EffectiveFrom,
+		arg.EffectiveTo,
+		arg.EmployeeRate,
+		arg.EmployerRate,
+		arg.EmployeeAmount,
+		arg.EmployerAmount,
+		arg.SourceNote,
+		arg.Status,
 	)
 }
 
@@ -898,6 +1036,79 @@ func (q *Queries) ListPayGroups(ctx context.Context, arg ListPayGroupsParams) ([
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.EmployeeCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPensionFundRates = `-- name: ListPensionFundRates :many
+SELECT r.id, r.public_id, r.pension_fund_id, BIN_TO_UUID(pf.public_id) AS pension_fund_public_id,
+       r.effective_from, r.effective_to,
+       r.employee_rate, r.employer_rate, r.employee_amount, r.employer_amount,
+       r.source_note, r.status, r.created_at
+FROM pension_fund_rates r
+JOIN pension_funds pf ON pf.company_id = r.company_id AND pf.id = r.pension_fund_id
+WHERE r.company_id = ? AND r.pension_fund_id = ?
+ORDER BY r.effective_from DESC, r.id DESC
+`
+
+type ListPensionFundRatesParams struct {
+	CompanyID     uint64 `json:"company_id"`
+	PensionFundID uint64 `json:"pension_fund_id"`
+}
+
+type ListPensionFundRatesRow struct {
+	ID                  uint64         `json:"id"`
+	PublicID            []byte         `json:"public_id"`
+	PensionFundID       uint64         `json:"pension_fund_id"`
+	PensionFundPublicID string         `json:"pension_fund_public_id"`
+	EffectiveFrom       time.Time      `json:"effective_from"`
+	EffectiveTo         sql.NullTime   `json:"effective_to"`
+	EmployeeRate        sql.NullString `json:"employee_rate"`
+	EmployerRate        sql.NullString `json:"employer_rate"`
+	EmployeeAmount      sql.NullString `json:"employee_amount"`
+	EmployerAmount      sql.NullString `json:"employer_amount"`
+	SourceNote          sql.NullString `json:"source_note"`
+	Status              string         `json:"status"`
+	CreatedAt           time.Time      `json:"created_at"`
+}
+
+// Pension contribution versions: effective-dated terms per fund, the same
+// pattern as tax tables. A version carries a percentage and/or a fixed monthly
+// amount per side; amount wins when both are set, and a side left empty falls
+// back to the statutory minimum rate.
+func (q *Queries) ListPensionFundRates(ctx context.Context, arg ListPensionFundRatesParams) ([]ListPensionFundRatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPensionFundRates, arg.CompanyID, arg.PensionFundID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPensionFundRatesRow{}
+	for rows.Next() {
+		var i ListPensionFundRatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.PensionFundID,
+			&i.PensionFundPublicID,
+			&i.EffectiveFrom,
+			&i.EffectiveTo,
+			&i.EmployeeRate,
+			&i.EmployerRate,
+			&i.EmployeeAmount,
+			&i.EmployerAmount,
+			&i.SourceNote,
+			&i.Status,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

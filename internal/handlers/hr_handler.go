@@ -58,6 +58,8 @@ const (
 	ActionPayGroupUpdate         = "hr.pay_group.update"
 	ActionPensionFundCreate      = "hr.pension_fund.create"
 	ActionPensionFundUpdate      = "hr.pension_fund.update"
+	ActionPensionFundRateCreate  = "hr.pension_fund_rate.create"
+	ActionPensionFundRateVersion = "hr.pension_fund_rate.version"
 	ActionHRSettingsUpdate       = "hr.settings.update"
 	ActionContractCreate         = "hr.contract.create"
 	ActionContractUpdate         = "hr.contract.update"
@@ -74,6 +76,8 @@ const (
 	ActionLeaveTypeUpdate        = "hr.leave_type.update"
 	ActionEmployeeDocumentAttach = "hr.employee_document.attach"
 	ActionEmployeeDocumentDetach = "hr.employee_document.detach"
+	ActionTaxTableCreate         = "hr.tax_table.create"
+	ActionTaxTableVersion        = "hr.tax_table.version"
 )
 
 const (
@@ -89,6 +93,7 @@ const (
 	EntityEmployeePayComponent = "hr_employee_pay_component"
 	EntityLeaveType            = "hr_leave_type"
 	EntityEmployeeDocument     = "hr_employee_document"
+	EntityTaxTable             = "hr_tax_table"
 )
 
 // hrDecimalPattern is the shape of anything that lands in a DECIMAL column. The

@@ -207,6 +207,9 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "GET", "/v1/hr/pension-funds", rbac.HRPayView, h.HR.ListPensionFunds)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/pension-funds", rbac.HRSettingsManage, h.HR.CreatePensionFund)
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/hr/pension-funds/{public_id}", rbac.HRSettingsManage, h.HR.UpdatePensionFund)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/hr/pension-funds/{public_id}/rates", rbac.HRPayView, h.HR.ListPensionFundRates)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/pension-funds/{public_id}/rates", rbac.HRSettingsManage, h.HR.CreatePensionFundRate)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/pension-fund-rates/{public_id}/versions", rbac.HRSettingsManage, h.HR.CreatePensionFundRateVersion)
 
 	// HR settings (numbering formats, approval switches, statutory toggles)
 	protect(mux, authMiddleware, permissions, "GET", "/v1/hr/settings", rbac.HRSettingsManage, h.HR.GetSettings)
@@ -276,8 +279,11 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/pay-setups/{public_id}/cancel", rbac.HRPayManage, h.HR.CancelPaySetup)
 
 	// Statutory tax tables (platform-managed) and the pay estimate that mirrors
-	// payroll calculation for the pay setup form
+	// payroll calculation for the pay setup form. Writes publish new versions;
+	// old schedules stay for payroll history.
 	protect(mux, authMiddleware, permissions, "GET", "/v1/hr/tax-tables", rbac.HRPayView, h.HR.ListTaxTables)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/tax-tables", rbac.HRSettingsManage, h.HR.CreateTaxTable)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/tax-tables/{id}/versions", rbac.HRSettingsManage, h.HR.CreateTaxTableVersion)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/pay-estimate", rbac.HRPayView, h.HR.EstimatePay)
 
 	// Leave types: the rules behind a balance

@@ -1719,6 +1719,23 @@ type PensionFund struct {
 	UpdatedAt          time.Time      `json:"updated_at"`
 }
 
+type PensionFundRate struct {
+	ID             uint64         `json:"id"`
+	PublicID       []byte         `json:"public_id"`
+	CompanyID      uint64         `json:"company_id"`
+	PensionFundID  uint64         `json:"pension_fund_id"`
+	EffectiveFrom  time.Time      `json:"effective_from"`
+	EffectiveTo    sql.NullTime   `json:"effective_to"`
+	EmployeeRate   sql.NullString `json:"employee_rate"`
+	EmployerRate   sql.NullString `json:"employer_rate"`
+	EmployeeAmount sql.NullString `json:"employee_amount"`
+	EmployerAmount sql.NullString `json:"employer_amount"`
+	SourceNote     sql.NullString `json:"source_note"`
+	Status         string         `json:"status"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
+}
+
 type Permission struct {
 	ID          uint64         `json:"id"`
 	Code        string         `json:"code"`

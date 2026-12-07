@@ -79,6 +79,12 @@ type Querier interface {
 	// this is an upsert. A repeat clock-in only fills a still-empty clock_in.
 	ClockInSiteAttendance(ctx context.Context, arg ClockInSiteAttendanceParams) error
 	ClockOutSiteAttendance(ctx context.Context, arg ClockOutSiteAttendanceParams) error
+	// A newer version closes the window of the terms it supersedes; the row stays
+	// so payroll history keeps resolving what was in force on its pay date.
+	ClosePensionFundRate(ctx context.Context, arg ClosePensionFundRateParams) error
+	// A newer version closes the window of the schedule it supersedes. The row
+	// itself stays: payroll runs already calculated keep pointing at it.
+	CloseTaxTable(ctx context.Context, arg CloseTaxTableParams) error
 	CloseTender(ctx context.Context, arg CloseTenderParams) error
 	ConfirmSubscriptionPayment(ctx context.Context, arg ConfirmSubscriptionPaymentParams) (sql.Result, error)
 	// Used when cloning a role (duplicate endpoint and company registration).
@@ -601,6 +607,7 @@ type Querier interface {
 	// effective_to is nullable and one sqlc parameter cannot be typed against both a NOT
 	// NULL and a nullable column.
 	GetEffectiveMinimumWage(ctx context.Context, arg GetEffectiveMinimumWageParams) (GetEffectiveMinimumWageRow, error)
+	GetEffectivePensionFundRate(ctx context.Context, arg GetEffectivePensionFundRateParams) (PensionFundRate, error)
 	// The payroll floors a configured rate must clear (doc 5.7). These rows are
 	// platform data with no company_id: the API reads the effective one and refuses a
 	// company rate below it, so a budget change stays a data update.
@@ -707,6 +714,7 @@ type Querier interface {
 	GetPendingInvitationByEmail(ctx context.Context, arg GetPendingInvitationByEmailParams) (Invitation, error)
 	GetPensionFundByID(ctx context.Context, arg GetPensionFundByIDParams) (PensionFund, error)
 	GetPensionFundByPublicID(ctx context.Context, arg GetPensionFundByPublicIDParams) (PensionFund, error)
+	GetPensionFundRateByPublicID(ctx context.Context, arg GetPensionFundRateByPublicIDParams) (PensionFundRate, error)
 	GetPeriodForDate(ctx context.Context, arg GetPeriodForDateParams) (AccountingPeriod, error)
 	GetPermissionByCode(ctx context.Context, code string) (Permission, error)
 	GetPermissionByID(ctx context.Context, id uint64) (Permission, error)
@@ -811,6 +819,7 @@ type Querier interface {
 	GetSystemRoleByCode(ctx context.Context, code string) (Role, error)
 	GetTagByID(ctx context.Context, arg GetTagByIDParams) (Tag, error)
 	GetTagByName(ctx context.Context, arg GetTagByNameParams) (Tag, error)
+	GetTaxTableByID(ctx context.Context, id uint64) (GetTaxTableByIDRow, error)
 	GetTenderByID(ctx context.Context, arg GetTenderByIDParams) (Tender, error)
 	GetTenderByPublicID(ctx context.Context, arg GetTenderByPublicIDParams) (GetTenderByPublicIDRow, error)
 	GetTodaySiteAttendance(ctx context.Context, arg GetTodaySiteAttendanceParams) (GetTodaySiteAttendanceRow, error)
@@ -863,6 +872,7 @@ type Querier interface {
 	InsertPayrollItemLine(ctx context.Context, arg InsertPayrollItemLineParams) error
 	InsertPayrollRunItem(ctx context.Context, arg InsertPayrollRunItemParams) (sql.Result, error)
 	InsertPensionFund(ctx context.Context, arg InsertPensionFundParams) (sql.Result, error)
+	InsertPensionFundRate(ctx context.Context, arg InsertPensionFundRateParams) (sql.Result, error)
 	InsertPosition(ctx context.Context, arg InsertPositionParams) (sql.Result, error)
 	// Posting outbox --------------------------------------------------------------
 	InsertPostingEvent(ctx context.Context, arg InsertPostingEventParams) (sql.Result, error)
@@ -895,6 +905,8 @@ type Querier interface {
 	InsertSubscriptionEvent(ctx context.Context, arg InsertSubscriptionEventParams) error
 	// --- supplier invoice lines ------------------------------------------------------
 	InsertSupplierInvoiceLine(ctx context.Context, arg InsertSupplierInvoiceLineParams) (sql.Result, error)
+	InsertTaxTable(ctx context.Context, arg InsertTaxTableParams) (sql.Result, error)
+	InsertTaxTableBand(ctx context.Context, arg InsertTaxTableBandParams) error
 	// Invoices whose match is in variance, with the offending line figures (doc 15).
 	InvoiceExceptionsReport(ctx context.Context, arg InvoiceExceptionsReportParams) ([]InvoiceExceptionsReportRow, error)
 	IssueClientInvoice(ctx context.Context, arg IssueClientInvoiceParams) (sql.Result, error)
@@ -1146,6 +1158,11 @@ type Querier interface {
 	ListPayrollRuns(ctx context.Context, arg ListPayrollRunsParams) ([]ListPayrollRunsRow, error)
 	ListPendingCompanies(ctx context.Context, arg ListPendingCompaniesParams) ([]ListPendingCompaniesRow, error)
 	ListPendingPostingEvents(ctx context.Context, limit int32) ([]PostingEvent, error)
+	// Pension contribution versions: effective-dated terms per fund, the same
+	// pattern as tax tables. A version carries a percentage and/or a fixed monthly
+	// amount per side; amount wins when both are set, and a side left empty falls
+	// back to the statutory minimum rate.
+	ListPensionFundRates(ctx context.Context, arg ListPensionFundRatesParams) ([]ListPensionFundRatesRow, error)
 	// Pension funds are the payees of the employer and employee deduction. There is
 	// no unique code column here, so the natural key the API offers is the name.
 	ListPensionFunds(ctx context.Context, arg ListPensionFundsParams) ([]ListPensionFundsRow, error)

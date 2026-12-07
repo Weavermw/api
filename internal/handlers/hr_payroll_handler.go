@@ -870,10 +870,40 @@ func (h *HRHandler) calculateEmployee(ctx context.Context, q *db.Queries, compan
 	}
 	c.paye = roundPayrollMoney(c.paye)
 
-	// Pension: employee + employer on pensionable pay.
+	// Pension: employee + employer. The pay setup's fund resolves the rate
+	// version in force on the pay date: a fixed monthly amount pays that amount
+	// prorated across the period, a percentage applies to pensionable pay, and a
+	// side the version leaves empty falls back to the statutory minimum rate.
+	// Each side switches independently so a fund can fix one and leave the
+	// other on rate.
 	if s.IsPensionable {
-		c.empPension = roundPayrollMoney(c.pensionable * pensionRate / 100)
-		c.erPension = roundPayrollMoney(c.pensionable * erPensionRate / 100)
+		var fundRate *db.PensionFundRate
+		if s.PensionFundID.Valid {
+			row, err := q.GetEffectivePensionFundRate(ctx, db.GetEffectivePensionFundRateParams{
+				CompanyID: companyID, PensionFundID: uint64(s.PensionFundID.Int64),
+				EffectiveFrom: run.PayDate, EffectiveTo: sql.NullTime{Time: run.PayDate, Valid: true},
+			})
+			switch {
+			case err == nil:
+				fundRate = &row
+			case errors.Is(err, sql.ErrNoRows):
+			default:
+				return c, err
+			}
+		}
+		if fundRate == nil {
+			c.empPension = roundPayrollMoney(c.pensionable * pensionRate / 100)
+			c.erPension = roundPayrollMoney(c.pensionable * erPensionRate / 100)
+		} else {
+			c.empPension, err = pensionContribution(fundRate.EmployeeAmount, fundRate.EmployeeRate, c.pensionable, pensionRate, periodMonths)
+			if err != nil {
+				return c, payrollCalculationError("the pension fund on employee " + s.EmployeeNumber + " has invalid employee contribution terms")
+			}
+			c.erPension, err = pensionContribution(fundRate.EmployerAmount, fundRate.EmployerRate, c.pensionable, erPensionRate, periodMonths)
+			if err != nil {
+				return c, payrollCalculationError("the pension fund on employee " + s.EmployeeNumber + " has invalid employer contribution terms")
+			}
+		}
 	}
 	c.erOther = roundPayrollMoney(c.erOther)
 	c.erTotal = roundPayrollMoney(c.gross + c.erPension + c.erOther)
@@ -912,6 +942,27 @@ func parsePayrollAmount(value sql.NullString) (float64, error) {
 
 func roundPayrollMoney(amount float64) float64 {
 	return math.Round(amount*100) / 100
+}
+
+// pensionContribution resolves one side of a fund's pension terms: a fixed
+// monthly amount wins, then the version's own percentage, then the statutory
+// minimum rate. Rates are stored as percents (7.5 means 7.5%).
+func pensionContribution(amount sql.NullString, rate sql.NullString, pensionable, statutoryRate, periodMonths float64) (float64, error) {
+	if amount.Valid {
+		value, err := strconv.ParseFloat(amount.String, 64)
+		if err != nil || value < 0 {
+			return 0, errors.New("invalid fixed pension amount")
+		}
+		return roundPayrollMoney(value * periodMonths), nil
+	}
+	if rate.Valid {
+		value, err := strconv.ParseFloat(rate.String, 64)
+		if err != nil || value < 0 || value > 100 {
+			return 0, errors.New("invalid pension rate")
+		}
+		return roundPayrollMoney(pensionable * value / 100), nil
+	}
+	return roundPayrollMoney(pensionable * statutoryRate / 100), nil
 }
 
 // ---------------------------------------------------------------------------

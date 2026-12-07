@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/konzani/buildflow/internal/db"
 	"github.com/konzani/buildflow/internal/hr"
@@ -1223,8 +1224,8 @@ type PensionFundView struct {
 	IsDefault          bool   `json:"is_default"`
 	IsActive           bool   `json:"is_active"`
 	MemberCount        int64  `json:"member_count"`
-	CreatedAt          string `json:"created_at"`
-	UpdatedAt          string `json:"updated_at"`
+	CreatedAt                  string `json:"created_at"`
+	UpdatedAt                  string `json:"updated_at"`
 }
 
 // ListPensionFunds GET /v1/hr/pension-funds?status=&limit=&offset=
@@ -1546,4 +1547,364 @@ func (h *HRHandler) pensionFundView(ctx context.Context, row db.PensionFund) (Pe
 		CreatedAt:          timeRFC3339(row.CreatedAt),
 		UpdatedAt:          timeRFC3339(row.UpdatedAt),
 	}, nil
+}
+
+// pensionAmountField validates an optional fixed monthly contribution. Blank is
+// NULL, which keeps the fund on percentage mode; a value must be money with at
+// most two decimals and cannot be negative.
+func pensionAmountField(w http.ResponseWriter, field string, d decimalInput) (sql.NullString, bool) {
+	if d.present && d.value != "" {
+		if err := checkMoney(field, d); err != nil {
+			httpx.WriteBadRequest(w, err.Error())
+			return sql.NullString{}, false
+		}
+		if err := checkDecimalRange(field, d.value, "0", ""); err != nil {
+			httpx.WriteBadRequest(w, err.Error())
+			return sql.NullString{}, false
+		}
+	}
+	return d.Null(), true
+}
+
+// ---------------------------------------------------------------------------
+// Pension contribution versions
+// ---------------------------------------------------------------------------
+//
+// A fund's pension terms are effective-dated versions, the same pattern the tax
+// tables use: publishing a change adds a row and closes the previous window,
+// so a payroll run always resolves the terms in force on its pay date. Each
+// version carries a percentage and/or a fixed monthly amount per side; the
+// amount wins when both are set, and a side left empty falls back to the
+// statutory minimum rate.
+
+type pensionFundRateRequest struct {
+	EffectiveFrom  string       `json:"effective_from"`
+	EffectiveTo    string       `json:"effective_to"`
+	EmployeeRate   decimalInput `json:"employee_rate"`
+	EmployerRate   decimalInput `json:"employer_rate"`
+	EmployeeAmount decimalInput `json:"employee_amount"`
+	EmployerAmount decimalInput `json:"employer_amount"`
+	SourceNote     string       `json:"source_note"`
+	Status         string       `json:"status"`
+}
+
+type validatedPensionRate struct {
+	effectiveFrom  time.Time
+	effectiveTo    sql.NullTime
+	employeeRate   sql.NullString
+	employerRate   sql.NullString
+	employeeAmount sql.NullString
+	employerAmount sql.NullString
+	sourceNote     sql.NullString
+	status         string
+}
+
+// parsePensionFundRate validates one version's fields. Percentages must clear
+// the statutory floor in force on the effective date, the same rule HR Rules
+// applies to the company-wide rates.
+func (h *HRHandler) parsePensionFundRate(ctx context.Context, w http.ResponseWriter, req pensionFundRateRequest) (validatedPensionRate, bool) {
+	var out validatedPensionRate
+
+	effectiveFrom, err := time.Parse("2006-01-02", strings.TrimSpace(req.EffectiveFrom))
+	if err != nil {
+		httpx.WriteBadRequest(w, "effective_from must be YYYY-MM-DD")
+		return out, false
+	}
+	out.effectiveFrom = effectiveFrom
+	out.effectiveTo = sql.NullTime{}
+	if trimmed := strings.TrimSpace(req.EffectiveTo); trimmed != "" {
+		to, err := time.Parse("2006-01-02", trimmed)
+		if err != nil {
+			httpx.WriteBadRequest(w, "effective_to must be YYYY-MM-DD")
+			return out, false
+		}
+		if to.Before(effectiveFrom) {
+			httpx.WriteBadRequest(w, "effective_to cannot be before effective_from")
+			return out, false
+		}
+		out.effectiveTo = sql.NullTime{Time: to, Valid: true}
+	}
+
+	out.status = strings.TrimSpace(req.Status)
+	if out.status == "" {
+		out.status = "active"
+	}
+	switch out.status {
+	case "draft", "active":
+	default:
+		httpx.WriteBadRequest(w, "status must be draft or active")
+		return out, false
+	}
+
+	anyTerm := false
+	checkRate := func(field string, d decimalInput, floorCode string) (sql.NullString, bool) {
+		if !d.present || d.value == "" {
+			return sql.NullString{}, true
+		}
+		if err := checkDecimalRange(field, d.value, "0", "100"); err != nil {
+			httpx.WriteBadRequest(w, err.Error())
+			return sql.NullString{}, false
+		}
+		if floor, err := h.statutoryRate(ctx, h.q, floorCode, effectiveFrom); err == nil {
+			if rate, _ := strconv.ParseFloat(d.value, 64); rate < floor {
+				httpx.WriteBadRequest(w, field+" cannot be below the statutory minimum of "+
+					strconv.FormatFloat(floor, 'f', -1, 64)+"%")
+				return sql.NullString{}, false
+			}
+		}
+		anyTerm = true
+		return d.Null(), true
+	}
+
+	var ok bool
+	if out.employeeRate, ok = checkRate("employee_rate", req.EmployeeRate, "EMP_PENSION_MIN"); !ok {
+		return out, false
+	}
+	if out.employerRate, ok = checkRate("employer_rate", req.EmployerRate, "ER_PENSION_MIN"); !ok {
+		return out, false
+	}
+
+	checkAmount := func(field string, d decimalInput) (sql.NullString, bool) {
+		if !d.present || d.value == "" {
+			return sql.NullString{}, true
+		}
+		next, ok := pensionAmountField(w, field, d)
+		if ok {
+			anyTerm = true
+		}
+		return next, ok
+	}
+	if out.employeeAmount, ok = checkAmount("employee_amount", req.EmployeeAmount); !ok {
+		return out, false
+	}
+	if out.employerAmount, ok = checkAmount("employer_amount", req.EmployerAmount); !ok {
+		return out, false
+	}
+
+	if !anyTerm {
+		httpx.WriteBadRequest(w, "at least one of employee_rate, employer_rate, employee_amount or employer_amount is required")
+		return out, false
+	}
+	out.sourceNote = nullString(req.SourceNote)
+	return out, true
+}
+
+func pensionFundRateView(row db.PensionFundRate, fundPublicID string) map[string]any {
+	return map[string]any{
+		"public_id":        publicID(row.PublicID),
+		"pension_fund_id":  fundPublicID,
+		"effective_from":   row.EffectiveFrom.Format("2006-01-02"),
+		"effective_to":     taxDateJSON(row.EffectiveTo),
+		"employee_rate":    nullStr(row.EmployeeRate),
+		"employer_rate":    nullStr(row.EmployerRate),
+		"employee_amount":  nullStr(row.EmployeeAmount),
+		"employer_amount":  nullStr(row.EmployerAmount),
+		"source_note":      nullStr(row.SourceNote),
+		"status":           row.Status,
+		"created_at":       row.CreatedAt.Format(time.RFC3339),
+	}
+}
+
+func pensionFundRateListView(row db.ListPensionFundRatesRow) map[string]any {
+	return map[string]any{
+		"public_id":        publicID(row.PublicID),
+		"pension_fund_id":  row.PensionFundPublicID,
+		"effective_from":   row.EffectiveFrom.Format("2006-01-02"),
+		"effective_to":     taxDateJSON(row.EffectiveTo),
+		"employee_rate":    nullStr(row.EmployeeRate),
+		"employer_rate":    nullStr(row.EmployerRate),
+		"employee_amount":  nullStr(row.EmployeeAmount),
+		"employer_amount":  nullStr(row.EmployerAmount),
+		"source_note":      nullStr(row.SourceNote),
+		"status":           row.Status,
+		"created_at":       row.CreatedAt.Format(time.RFC3339),
+	}
+}
+
+func insertPensionFundRate(ctx context.Context, q *db.Queries, companyID, fundID uint64, v validatedPensionRate) ([]byte, error) {
+	publicIDBytes, _ := db.NewPublicID()
+	res, err := q.InsertPensionFundRate(ctx, db.InsertPensionFundRateParams{
+		PublicID:       publicIDBytes,
+		CompanyID:      companyID,
+		PensionFundID:  fundID,
+		EffectiveFrom:  v.effectiveFrom,
+		EffectiveTo:    v.effectiveTo,
+		EmployeeRate:   v.employeeRate,
+		EmployerRate:   v.employerRate,
+		EmployeeAmount: v.employeeAmount,
+		EmployerAmount: v.employerAmount,
+		SourceNote:     v.sourceNote,
+		Status:         v.status,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := lastInsertID(res); err != nil {
+		return nil, err
+	}
+	return publicIDBytes, nil
+}
+
+// ListPensionFundRates GET /v1/hr/pension-funds/{public_id}/rates
+func (h *HRHandler) ListPensionFundRates(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathPublicID(w, r, "public_id")
+	if !ok {
+		return
+	}
+	fund, ok := h.loadPensionFund(ctx, w, scope.CompanyID, id)
+	if !ok {
+		return
+	}
+	rows, err := h.q.ListPensionFundRates(ctx, db.ListPensionFundRatesParams{
+		CompanyID: scope.CompanyID, PensionFundID: fund.ID,
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "list pension fund rates", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, pensionFundRateListView(row))
+	}
+	httpx.WriteSuccess(w, http.StatusOK, map[string]any{"pension_fund_rates": out})
+}
+
+// CreatePensionFundRate POST /v1/hr/pension-funds/{public_id}/rates — a first
+// or standalone version. To supersede an existing version use the versions
+// endpoint, which closes its window.
+func (h *HRHandler) CreatePensionFundRate(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathPublicID(w, r, "public_id")
+	if !ok {
+		return
+	}
+	fund, ok := h.loadPensionFund(ctx, w, scope.CompanyID, id)
+	if !ok {
+		return
+	}
+	var req pensionFundRateRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	parsed, ok := h.parsePensionFundRate(ctx, w, req)
+	if !ok {
+		return
+	}
+
+	var newPublicID []byte
+	err := db.Transact(ctx, h.sqlDB, func(q *db.Queries) error {
+		var err error
+		newPublicID, err = insertPensionFundRate(ctx, q, scope.CompanyID, fund.ID, parsed)
+		return err
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "create pension fund rate", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+
+	row, err := h.q.GetPensionFundRateByPublicID(ctx, db.GetPensionFundRateByPublicIDParams{
+		CompanyID: scope.CompanyID, PublicID: newPublicID,
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "create pension fund rate: reload", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	h.auditOf(r, scope, ActionPensionFundRateCreate, EntityPensionFund, publicID(fund.PublicID), map[string]interface{}{
+		"rate_public_id": publicID(row.PublicID), "effective_from": parsed.effectiveFrom.Format("2006-01-02"),
+	})
+	httpx.WriteSuccess(w, http.StatusCreated, pensionFundRateView(row, publicID(fund.PublicID)))
+}
+
+// CreatePensionFundRateVersion POST /v1/hr/pension-fund-rates/{public_id}/versions
+// — publish edited terms as a new version; the predecessor's window closes the
+// day before the new one starts and both rows stay for payroll history.
+func (h *HRHandler) CreatePensionFundRateVersion(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	publicIDBytes, ok := pathPublicID(w, r, "public_id")
+	if !ok {
+		return
+	}
+	prev, err := h.q.GetPensionFundRateByPublicID(ctx, db.GetPensionFundRateByPublicIDParams{
+		CompanyID: scope.CompanyID, PublicID: publicIDBytes,
+	})
+	if err != nil {
+		httpx.WriteNotFound(w, "pension fund rate")
+		return
+	}
+	fund, err := h.q.GetPensionFundByID(ctx, db.GetPensionFundByIDParams{
+		CompanyID: scope.CompanyID, ID: prev.PensionFundID,
+	})
+	if err != nil {
+		httpx.WriteNotFound(w, "pension fund")
+		return
+	}
+
+	var req pensionFundRateRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.EffectiveFrom) == "" {
+		httpx.WriteBadRequest(w, "effective_from is required - it is what makes this a new version")
+		return
+	}
+	parsed, ok := h.parsePensionFundRate(ctx, w, req)
+	if !ok {
+		return
+	}
+	if parsed.effectiveFrom.Equal(prev.EffectiveFrom) {
+		httpx.WriteError(w, http.StatusConflict,
+			"a version needs a different effective_from than the terms it supersedes")
+		return
+	}
+	closeTo := sql.NullTime{Time: parsed.effectiveFrom.AddDate(0, 0, -1), Valid: true}
+
+	var newPublicID []byte
+	err = db.Transact(ctx, h.sqlDB, func(q *db.Queries) error {
+		var err error
+		newPublicID, err = insertPensionFundRate(ctx, q, scope.CompanyID, fund.ID, parsed)
+		if err != nil {
+			return err
+		}
+		return q.ClosePensionFundRate(ctx, db.ClosePensionFundRateParams{
+			NewEffectiveTo:     closeTo,
+			CompanyID:          scope.CompanyID,
+			ID:                 prev.ID,
+			CompareEffectiveTo: closeTo,
+		})
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "create pension fund rate version", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+
+	row, err := h.q.GetPensionFundRateByPublicID(ctx, db.GetPensionFundRateByPublicIDParams{
+		CompanyID: scope.CompanyID, PublicID: newPublicID,
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "create pension fund rate version: reload", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	h.auditOf(r, scope, ActionPensionFundRateVersion, EntityPensionFund, publicID(fund.PublicID), map[string]interface{}{
+		"rate_public_id": publicID(row.PublicID), "supersedes": publicID(prev.PublicID),
+		"effective_from": parsed.effectiveFrom.Format("2006-01-02"),
+	})
+	httpx.WriteSuccess(w, http.StatusCreated, pensionFundRateView(row, publicID(fund.PublicID)))
 }

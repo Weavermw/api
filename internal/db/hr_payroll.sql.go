@@ -43,6 +43,26 @@ func (q *Queries) CancelPayrollRun(ctx context.Context, arg CancelPayrollRunPara
 	return q.db.ExecContext(ctx, cancelPayrollRun, arg.CompanyID, arg.ID)
 }
 
+const closeTaxTable = `-- name: CloseTaxTable :exec
+UPDATE tax_tables
+SET effective_to = ?
+WHERE id = ?
+  AND (effective_to IS NULL OR effective_to > ?)
+`
+
+type CloseTaxTableParams struct {
+	NewEffectiveTo     sql.NullTime `json:"new_effective_to"`
+	ID                 uint64       `json:"id"`
+	CompareEffectiveTo sql.NullTime `json:"compare_effective_to"`
+}
+
+// A newer version closes the window of the schedule it supersedes. The row
+// itself stays: payroll runs already calculated keep pointing at it.
+func (q *Queries) CloseTaxTable(ctx context.Context, arg CloseTaxTableParams) error {
+	_, err := q.db.ExecContext(ctx, closeTaxTable, arg.NewEffectiveTo, arg.ID, arg.CompareEffectiveTo)
+	return err
+}
+
 const countPayrollRuns = `-- name: CountPayrollRuns :one
 SELECT COUNT(*) FROM payroll_runs r
 WHERE r.company_id = ? AND (? = '' OR r.status = ?)
@@ -331,6 +351,39 @@ func (q *Queries) GetStatutoryRate(ctx context.Context, arg GetStatutoryRatePara
 	return value, err
 }
 
+const getTaxTableByID = `-- name: GetTaxTableByID :one
+SELECT id, code, name, effective_from, effective_to, source_note, status, created_at
+FROM tax_tables
+WHERE id = ?
+`
+
+type GetTaxTableByIDRow struct {
+	ID            uint64         `json:"id"`
+	Code          string         `json:"code"`
+	Name          string         `json:"name"`
+	EffectiveFrom time.Time      `json:"effective_from"`
+	EffectiveTo   sql.NullTime   `json:"effective_to"`
+	SourceNote    sql.NullString `json:"source_note"`
+	Status        string         `json:"status"`
+	CreatedAt     time.Time      `json:"created_at"`
+}
+
+func (q *Queries) GetTaxTableByID(ctx context.Context, id uint64) (GetTaxTableByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, getTaxTableByID, id)
+	var i GetTaxTableByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.Code,
+		&i.Name,
+		&i.EffectiveFrom,
+		&i.EffectiveTo,
+		&i.SourceNote,
+		&i.Status,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const insertPayrollItemLine = `-- name: InsertPayrollItemLine :exec
 INSERT INTO payroll_item_lines (public_id, company_id, run_item_id, pay_component_id,
   line_type, code, description, amount, is_taxable, is_pensionable, source, sort_order)
@@ -433,6 +486,55 @@ func (q *Queries) InsertPayrollRunItem(ctx context.Context, arg InsertPayrollRun
 		arg.TotalEmployerCost,
 		arg.CalcDetails,
 	)
+}
+
+const insertTaxTable = `-- name: InsertTaxTable :execresult
+INSERT INTO tax_tables (code, name, effective_from, effective_to, source_note, status)
+VALUES (?, ?, ?, ?, ?, ?)
+`
+
+type InsertTaxTableParams struct {
+	Code          string         `json:"code"`
+	Name          string         `json:"name"`
+	EffectiveFrom time.Time      `json:"effective_from"`
+	EffectiveTo   sql.NullTime   `json:"effective_to"`
+	SourceNote    sql.NullString `json:"source_note"`
+	Status        string         `json:"status"`
+}
+
+func (q *Queries) InsertTaxTable(ctx context.Context, arg InsertTaxTableParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, insertTaxTable,
+		arg.Code,
+		arg.Name,
+		arg.EffectiveFrom,
+		arg.EffectiveTo,
+		arg.SourceNote,
+		arg.Status,
+	)
+}
+
+const insertTaxTableBand = `-- name: InsertTaxTableBand :exec
+INSERT INTO tax_table_bands (tax_table_id, band_order, from_amount, to_amount, rate)
+VALUES (?, ?, ?, ?, ?)
+`
+
+type InsertTaxTableBandParams struct {
+	TaxTableID uint64         `json:"tax_table_id"`
+	BandOrder  uint32         `json:"band_order"`
+	FromAmount string         `json:"from_amount"`
+	ToAmount   sql.NullString `json:"to_amount"`
+	Rate       string         `json:"rate"`
+}
+
+func (q *Queries) InsertTaxTableBand(ctx context.Context, arg InsertTaxTableBandParams) error {
+	_, err := q.db.ExecContext(ctx, insertTaxTableBand,
+		arg.TaxTableID,
+		arg.BandOrder,
+		arg.FromAmount,
+		arg.ToAmount,
+		arg.Rate,
+	)
+	return err
 }
 
 const listActivePaySetupsForGroup = `-- name: ListActivePaySetupsForGroup :many

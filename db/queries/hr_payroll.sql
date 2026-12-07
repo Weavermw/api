@@ -94,6 +94,27 @@ FROM tax_table_bands ttb
 JOIN tax_tables tt ON tt.id = ttb.tax_table_id
 ORDER BY tt.effective_from DESC, tt.id DESC, ttb.band_order;
 
+-- name: GetTaxTableByID :one
+SELECT id, code, name, effective_from, effective_to, source_note, status, created_at
+FROM tax_tables
+WHERE id = ?;
+
+-- name: InsertTaxTable :execresult
+INSERT INTO tax_tables (code, name, effective_from, effective_to, source_note, status)
+VALUES (?, ?, ?, ?, ?, ?);
+
+-- name: InsertTaxTableBand :exec
+INSERT INTO tax_table_bands (tax_table_id, band_order, from_amount, to_amount, rate)
+VALUES (?, ?, ?, ?, ?);
+
+-- name: CloseTaxTable :exec
+-- A newer version closes the window of the schedule it supersedes. The row
+-- itself stays: payroll runs already calculated keep pointing at it.
+UPDATE tax_tables
+SET effective_to = sqlc.arg('new_effective_to')
+WHERE id = sqlc.arg('id')
+  AND (effective_to IS NULL OR effective_to > sqlc.arg('compare_effective_to'));
+
 -- name: GetStatutoryRate :one
 SELECT value FROM statutory_rates
 WHERE code = ? AND effective_from <= ?

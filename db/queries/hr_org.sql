@@ -314,3 +314,43 @@ LIMIT 1;
 SELECT * FROM pension_funds
 WHERE company_id = sqlc.arg('company_id') AND is_default = 1 AND is_active = 1
 LIMIT 1;
+
+-- Pension contribution versions: effective-dated terms per fund, the same
+-- pattern as tax tables. A version carries a percentage and/or a fixed monthly
+-- amount per side; amount wins when both are set, and a side left empty falls
+-- back to the statutory minimum rate.
+-- name: ListPensionFundRates :many
+SELECT r.id, r.public_id, r.pension_fund_id, BIN_TO_UUID(pf.public_id) AS pension_fund_public_id,
+       r.effective_from, r.effective_to,
+       r.employee_rate, r.employer_rate, r.employee_amount, r.employer_amount,
+       r.source_note, r.status, r.created_at
+FROM pension_fund_rates r
+JOIN pension_funds pf ON pf.company_id = r.company_id AND pf.id = r.pension_fund_id
+WHERE r.company_id = sqlc.arg('company_id') AND r.pension_fund_id = sqlc.arg('pension_fund_id')
+ORDER BY r.effective_from DESC, r.id DESC;
+
+-- name: GetPensionFundRateByPublicID :one
+SELECT * FROM pension_fund_rates
+WHERE company_id = sqlc.arg('company_id') AND public_id = sqlc.arg('public_id');
+
+-- name: GetEffectivePensionFundRate :one
+SELECT * FROM pension_fund_rates
+WHERE company_id = sqlc.arg('company_id') AND pension_fund_id = sqlc.arg('pension_fund_id')
+  AND status = 'active' AND effective_from <= sqlc.arg('effective_from')
+  AND (effective_to IS NULL OR effective_to >= sqlc.arg('effective_to'))
+ORDER BY effective_from DESC LIMIT 1;
+
+-- name: InsertPensionFundRate :execresult
+INSERT INTO pension_fund_rates (
+  public_id, company_id, pension_fund_id, effective_from, effective_to,
+  employee_rate, employer_rate, employee_amount, employer_amount,
+  source_note, status)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: ClosePensionFundRate :exec
+-- A newer version closes the window of the terms it supersedes; the row stays
+-- so payroll history keeps resolving what was in force on its pay date.
+UPDATE pension_fund_rates
+SET effective_to = sqlc.arg('new_effective_to')
+WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id')
+  AND (effective_to IS NULL OR effective_to > sqlc.arg('compare_effective_to'));

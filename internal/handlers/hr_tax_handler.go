@@ -9,12 +9,17 @@ package handlers
 // hypothetical pay setup so the pay form can show the check before saving.
 
 import (
+	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/konzani/buildflow/internal/db"
@@ -86,7 +91,8 @@ func (h *HRHandler) ListTaxTables(w http.ResponseWriter, r *http.Request) {
 // setup, using the same rules as payroll calculation. Nothing is persisted.
 func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if _, ok := h.resolveScope(w, r); !ok {
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -94,6 +100,7 @@ func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 		PayBasis           string  `json:"pay_basis"`
 		PayFrequency       string  `json:"pay_frequency"`
 		IsPensionable      *bool   `json:"is_pensionable"`
+		PensionFundID      string  `json:"pension_fund_id"`
 		WorkWeekDays       float64 `json:"work_week_days"`
 		StandardDailyHours float64 `json:"standard_daily_hours"`
 		EffectiveFrom      string  `json:"effective_from"`
@@ -225,22 +232,50 @@ func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 	}
 	paye = roundPayrollMoney(paye)
 
+	// Pension mirrors calculateEmployee: the fund's rate version in force on the
+	// effective date wins — a fixed monthly amount pays that amount prorated by
+	// the period, a percentage applies to pensionable pay, and a side the
+	// version leaves empty falls back to the statutory minimum rate.
 	var empPension, erPension float64
+	pensionMode := "none"
+	var pensionFundName any
 	if pensionable {
-		pensionRate, err := h.statutoryRate(ctx, h.q, "EMP_PENSION_MIN", effectiveOn)
+		fund, fundRate, err := h.pensionTermsForEstimate(ctx, scope.CompanyID, req.PensionFundID, effectiveOn)
+		if err != nil {
+			if errors.Is(err, errRef) {
+				httpx.WriteBadRequest(w, err.Error())
+				return
+			}
+			slog.ErrorContext(ctx, "estimate pay: pension fund", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		}
+		if fund.Name != "" {
+			pensionFundName = fund.Name
+		}
+
+		pensionMode = "percent"
+		var empAmt, empRate, erAmt, erRate sql.NullString
+		if fundRate != nil {
+			if fundRate.EmployeeAmount.Valid || fundRate.EmployerAmount.Valid {
+				pensionMode = "fixed_amount"
+			}
+			empAmt, empRate = fundRate.EmployeeAmount, fundRate.EmployeeRate
+			erAmt, erRate = fundRate.EmployerAmount, fundRate.EmployerRate
+		}
+
+		empPension, err = h.pensionSide(ctx, effectiveOn, empAmt, empRate, pensionablePay, "EMP_PENSION_MIN", periodMonths)
 		if err != nil {
 			slog.ErrorContext(ctx, "estimate pay: employee pension rate", "error", err)
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "employee pension rate is not configured for the effective date")
 			return
 		}
-		erPensionRate, err := h.statutoryRate(ctx, h.q, "ER_PENSION_MIN", effectiveOn)
+		erPension, err = h.pensionSide(ctx, effectiveOn, erAmt, erRate, pensionablePay, "ER_PENSION_MIN", periodMonths)
 		if err != nil {
 			slog.ErrorContext(ctx, "estimate pay: employer pension rate", "error", err)
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "employer pension rate is not configured for the effective date")
 			return
 		}
-		empPension = roundPayrollMoney(pensionablePay * pensionRate / 100)
-		erPension = roundPayrollMoney(pensionablePay * erPensionRate / 100)
 	}
 
 	net := roundPayrollMoney(gross - paye - empPension)
@@ -260,6 +295,8 @@ func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 		"paye":             dec(paye),
 		"employee_pension": dec(empPension),
 		"employer_pension": dec(erPension),
+		"pension_mode":     pensionMode,
+		"pension_fund":     pensionFundName,
 		"other_deductions": "0.00",
 		"net_pay":          dec(net),
 		"currency":         req.Currency,
@@ -269,5 +306,407 @@ func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 			"name":           taxTable.Name,
 			"effective_from": effectiveOn.Format("2006-01-02"),
 		},
+	})
+}
+
+// pensionTermsForEstimate resolves the fund a pay setup would use and the rate
+// version in force on the estimate date. An empty fundPublicID means "the
+// company default", matching what pay setup creation does when no fund is
+// named. No fund — or a fund with no version covering the date — returns an
+// empty rate, which leaves the estimate on statutory percentage mode.
+func (h *HRHandler) pensionTermsForEstimate(ctx context.Context, companyID uint64, fundPublicID string, on time.Time) (db.PensionFund, *db.PensionFundRate, error) {
+	raw := strings.TrimSpace(fundPublicID)
+	var fund db.PensionFund
+	var err error
+	if raw != "" {
+		pid, perr := db.UUIDBytes(raw)
+		if perr != nil {
+			return db.PensionFund{}, nil, fmt.Errorf("%w: pension_fund_id must be a valid identifier", errRef)
+		}
+		fund, err = h.q.GetPensionFundByPublicID(ctx, db.GetPensionFundByPublicIDParams{
+			CompanyID: companyID, PublicID: pid,
+		})
+	} else {
+		fund, err = h.q.GetDefaultPensionFund(ctx, companyID)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return db.PensionFund{}, nil, nil
+	}
+	if err != nil {
+		return db.PensionFund{}, nil, err
+	}
+	rate, err := h.q.GetEffectivePensionFundRate(ctx, db.GetEffectivePensionFundRateParams{
+		CompanyID: companyID, PensionFundID: fund.ID,
+		EffectiveFrom: on, EffectiveTo: sql.NullTime{Time: on, Valid: true},
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return fund, nil, nil
+	}
+	if err != nil {
+		return db.PensionFund{}, nil, err
+	}
+	return fund, &rate, nil
+}
+
+// pensionSide computes one side of the estimate: the version's fixed amount or
+// percentage when set, otherwise the statutory minimum rate.
+func (h *HRHandler) pensionSide(ctx context.Context, on time.Time, amount, rate sql.NullString, pensionable float64, statutoryCode string, periodMonths float64) (float64, error) {
+	if amount.Valid || rate.Valid {
+		return pensionContribution(amount, rate, pensionable, 0, periodMonths)
+	}
+	statutory, err := h.statutoryRate(ctx, h.q, statutoryCode, on)
+	if err != nil {
+		return 0, err
+	}
+	return roundPayrollMoney(pensionable * statutory / 100), nil
+}
+
+// ---------------------------------------------------------------------------
+// Writes: schedules are versioned, never edited in place
+// ---------------------------------------------------------------------------
+//
+// A tax table is statutory history: payroll runs already calculated point at
+// the row they used, so "editing" the brackets means publishing a new version
+// with its own effective window. The predecessor is closed the day before the
+// new version starts; both rows stay for the record.
+
+type taxTableBandRequest struct {
+	FromAmount decimalInput `json:"from_amount"`
+	ToAmount   decimalInput `json:"to_amount"`
+	Rate       decimalInput `json:"rate"`
+}
+
+type taxTableRequest struct {
+	Code          string                `json:"code"`
+	Name          string                `json:"name"`
+	EffectiveFrom string                `json:"effective_from"`
+	EffectiveTo   string                `json:"effective_to"`
+	SourceNote    string                `json:"source_note"`
+	Status        string                `json:"status"`
+	Bands         []taxTableBandRequest `json:"bands"`
+}
+
+type validatedTaxBand struct {
+	from string
+	to   sql.NullString
+	rate string
+}
+
+// parseTaxTableRequest validates the schedule fields shared by create and
+// version. requireBands distinguishes the two: a brand-new schedule must carry
+// its brackets, while a version may inherit the predecessor's.
+func parseTaxTableRequest(w http.ResponseWriter, req taxTableRequest, requireBands bool) (
+	name string, effectiveFrom time.Time, effectiveTo sql.NullTime,
+	sourceNote sql.NullString, status string, bands []validatedTaxBand, ok bool) {
+
+	name, nameOK := orgName(w, "name", req.Name, 200)
+	if !nameOK {
+		return
+	}
+
+	effectiveFrom, err := time.Parse("2006-01-02", strings.TrimSpace(req.EffectiveFrom))
+	if err != nil {
+		httpx.WriteBadRequest(w, "effective_from must be YYYY-MM-DD")
+		return
+	}
+	effectiveTo = sql.NullTime{}
+	if trimmed := strings.TrimSpace(req.EffectiveTo); trimmed != "" {
+		to, err := time.Parse("2006-01-02", trimmed)
+		if err != nil {
+			httpx.WriteBadRequest(w, "effective_to must be YYYY-MM-DD")
+			return
+		}
+		if to.Before(effectiveFrom) {
+			httpx.WriteBadRequest(w, "effective_to cannot be before effective_from")
+			return
+		}
+		effectiveTo = sql.NullTime{Time: to, Valid: true}
+	}
+
+	status = strings.TrimSpace(req.Status)
+	if status == "" {
+		status = "active"
+	}
+	switch status {
+	case "draft", "active":
+	default:
+		httpx.WriteBadRequest(w, "status must be draft or active")
+		return
+	}
+
+	if len(req.Bands) == 0 {
+		if requireBands {
+			httpx.WriteBadRequest(w, "at least one tax band is required")
+			return
+		}
+		return name, effectiveFrom, effectiveTo, nullString(req.SourceNote), status, nil, true
+	}
+
+	bands = make([]validatedTaxBand, 0, len(req.Bands))
+	var prevTo sql.NullString
+	for i, b := range req.Bands {
+		field := "bands[" + strconv.Itoa(i) + "]"
+		bad := func(msg string) {
+			httpx.WriteBadRequest(w, field+msg)
+		}
+
+		if !b.FromAmount.present || b.FromAmount.value == "" {
+			bad(".from_amount is required")
+			return
+		}
+		if err := checkMoney(field+".from_amount", b.FromAmount); err != nil {
+			bad(": " + err.Error())
+			return
+		}
+		if err := checkDecimalRange(field+".from_amount", b.FromAmount.value, "0", ""); err != nil {
+			bad(": " + err.Error())
+			return
+		}
+		from := b.FromAmount.value
+
+		to := sql.NullString{}
+		if b.ToAmount.present && b.ToAmount.value != "" {
+			if err := checkMoney(field+".to_amount", b.ToAmount); err != nil {
+				bad(": " + err.Error())
+				return
+			}
+			if !decimalLess(from, b.ToAmount.value) {
+				bad(".to_amount must be above from_amount")
+				return
+			}
+			to = sql.NullString{String: b.ToAmount.value, Valid: true}
+		}
+
+		if !b.Rate.present || b.Rate.value == "" {
+			bad(".rate is required")
+			return
+		}
+		if err := checkDecimal(field+".rate", b.Rate); err != nil {
+			bad(": " + err.Error())
+			return
+		}
+		if err := checkDecimalRange(field+".rate", b.Rate.value, "0", "1"); err != nil {
+			bad(": " + err.Error())
+			return
+		}
+
+		if i == 0 {
+			// A schedule that does not start at zero leaves low incomes untaxed
+			// by accident, so the first band must cover from the bottom.
+			if decimalLess(from, "0") || decimalLess("0", from) {
+				bad(".from_amount must be 0 on the first band")
+				return
+			}
+		} else {
+			if !prevTo.Valid {
+				bad(".from_amount: only the last band can have no upper limit")
+				return
+			}
+			if decimalLess(from, prevTo.String) {
+				bad(".from_amount overlaps the previous band")
+				return
+			}
+		}
+		prevTo = to
+
+		bands = append(bands, validatedTaxBand{from: from, to: to, rate: b.Rate.value})
+	}
+
+	return name, effectiveFrom, effectiveTo, nullString(req.SourceNote), status, bands, true
+}
+
+func taxDateJSON(t sql.NullTime) any {
+	if !t.Valid {
+		return nil
+	}
+	return t.Time.Format("2006-01-02")
+}
+
+func taxBandsJSON(bands []validatedTaxBand) []map[string]any {
+	out := make([]map[string]any, 0, len(bands))
+	for i, b := range bands {
+		out = append(out, taxBandJSON(uint32(i+1), b.from, b.to, b.rate))
+	}
+	return out
+}
+
+func generateTaxTableCode(effectiveFrom time.Time) string {
+	var suffix [4]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "TAX-" + effectiveFrom.Format("20060102")
+	}
+	return "TAX-" + effectiveFrom.Format("20060102") + "-" + strings.ToUpper(hex.EncodeToString(suffix[:]))
+}
+
+// CreateTaxTable POST /v1/hr/tax-tables — a brand-new schedule version.
+func (h *HRHandler) CreateTaxTable(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	var req taxTableRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	name, effectiveFrom, effectiveTo, sourceNote, status, bands, ok := parseTaxTableRequest(w, req, true)
+	if !ok {
+		return
+	}
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		code = generateTaxTableCode(effectiveFrom)
+	} else if len(code) > 50 {
+		httpx.WriteBadRequest(w, "code must be at most 50 characters")
+		return
+	}
+
+	var newID uint64
+	err := db.Transact(ctx, h.sqlDB, func(q *db.Queries) error {
+		res, err := q.InsertTaxTable(ctx, db.InsertTaxTableParams{
+			Code: code, Name: name, EffectiveFrom: effectiveFrom,
+			EffectiveTo: effectiveTo, SourceNote: sourceNote, Status: status,
+		})
+		if err != nil {
+			return err
+		}
+		id, err := lastInsertID(res)
+		if err != nil {
+			return err
+		}
+		newID = id
+		for i, b := range bands {
+			if err := q.InsertTaxTableBand(ctx, db.InsertTaxTableBandParams{
+				TaxTableID: id, BandOrder: uint32(i + 1),
+				FromAmount: b.from, ToAmount: b.to, Rate: b.rate,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "create tax table", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+
+	h.auditOf(r, scope, ActionTaxTableCreate, EntityTaxTable, strconv.FormatUint(newID, 10), map[string]interface{}{
+		"code": code, "name": name, "effective_from": effectiveFrom.Format("2006-01-02"), "bands": len(bands),
+	})
+	httpx.WriteSuccess(w, http.StatusCreated, map[string]any{
+		"id": newID, "code": code, "name": name,
+		"effective_from": effectiveFrom.Format("2006-01-02"),
+		"effective_to":   taxDateJSON(effectiveTo),
+		"source_note":    nullStr(sourceNote), "status": status,
+		"bands": taxBandsJSON(bands),
+	})
+}
+
+// CreateTaxTableVersion POST /v1/hr/tax-tables/{id}/versions — publish edited
+// brackets as a new schedule. The predecessor keeps its row and its window up
+// to the day before the new version starts, so payroll history still resolves.
+func (h *HRHandler) CreateTaxTableVersion(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	id, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
+	if err != nil || id == 0 {
+		httpx.WriteBadRequest(w, "id must be a number")
+		return
+	}
+	prev, err := h.q.GetTaxTableByID(ctx, id)
+	if err != nil {
+		httpx.WriteNotFound(w, "tax table")
+		return
+	}
+
+	var req taxTableRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	// A version inherits what the caller did not restate: the name, and the
+	// bands when the edit only moved the effective window.
+	if strings.TrimSpace(req.Name) == "" {
+		req.Name = prev.Name
+	}
+	if strings.TrimSpace(req.EffectiveFrom) == "" {
+		httpx.WriteBadRequest(w, "effective_from is required - it is what makes this a new version")
+		return
+	}
+	if len(req.Bands) == 0 {
+		prevBands, err := h.q.ListTaxTableBands(ctx, prev.ID)
+		if err != nil {
+			slog.ErrorContext(ctx, "tax table version: load bands", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		}
+		for _, b := range prevBands {
+			req.Bands = append(req.Bands, taxTableBandRequest{
+				FromAmount: decimalInput{value: b.FromAmount, present: true},
+				ToAmount:   decimalInput{value: nullStrStr(b.ToAmount), present: b.ToAmount.Valid},
+				Rate:       decimalInput{value: b.Rate, present: true},
+			})
+		}
+	}
+
+	name, effectiveFrom, effectiveTo, sourceNote, status, bands, ok := parseTaxTableRequest(w, req, true)
+	if !ok {
+		return
+	}
+	if effectiveFrom.Equal(prev.EffectiveFrom) {
+		httpx.WriteError(w, http.StatusConflict,
+			"a version needs a different effective_from than the schedule it supersedes")
+		return
+	}
+	closeTo := sql.NullTime{Time: effectiveFrom.AddDate(0, 0, -1), Valid: true}
+
+	var newID uint64
+	err = db.Transact(ctx, h.sqlDB, func(q *db.Queries) error {
+		res, err := q.InsertTaxTable(ctx, db.InsertTaxTableParams{
+			Code: prev.Code, Name: name, EffectiveFrom: effectiveFrom,
+			EffectiveTo: effectiveTo, SourceNote: sourceNote, Status: status,
+		})
+		if err != nil {
+			return err
+		}
+		id, err := lastInsertID(res)
+		if err != nil {
+			return err
+		}
+		newID = id
+		for i, b := range bands {
+			if err := q.InsertTaxTableBand(ctx, db.InsertTaxTableBandParams{
+				TaxTableID: id, BandOrder: uint32(i + 1),
+				FromAmount: b.from, ToAmount: b.to, Rate: b.rate,
+			}); err != nil {
+				return err
+			}
+		}
+		return q.CloseTaxTable(ctx, db.CloseTaxTableParams{
+			NewEffectiveTo:     closeTo,
+			ID:                 prev.ID,
+			CompareEffectiveTo: closeTo,
+		})
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "create tax table version", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+
+	h.auditOf(r, scope, ActionTaxTableVersion, EntityTaxTable, strconv.FormatUint(newID, 10), map[string]interface{}{
+		"code": prev.Code, "supersedes": prev.ID,
+		"effective_from": effectiveFrom.Format("2006-01-02"), "bands": len(bands),
+	})
+	httpx.WriteSuccess(w, http.StatusCreated, map[string]any{
+		"id": newID, "code": prev.Code, "name": name,
+		"effective_from": effectiveFrom.Format("2006-01-02"),
+		"effective_to":   taxDateJSON(effectiveTo),
+		"source_note":    nullStr(sourceNote), "status": status,
+		"supersedes":     prev.ID,
+		"bands":          taxBandsJSON(bands),
 	})
 }
