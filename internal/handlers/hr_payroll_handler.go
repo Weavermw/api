@@ -725,28 +725,9 @@ func (h *HRHandler) calculateEmployee(ctx context.Context, q *db.Queries, compan
 		return c, payrollCalculationError("employee " + s.EmployeeNumber + " has an invalid base rate")
 	}
 
-	// Gross from pay basis.
-	switch s.PayBasis {
-	case "monthly_salary":
-		c.gross = baseRate * periodMonths
-	case "daily_wage":
-		c.gross = baseRate * c.daysPaid
-	case "hourly":
-		c.gross = baseRate * c.hoursPaid
-	case "piece_rate", "task_based":
-		return c, payrollCalculationError("employee " + s.EmployeeNumber + " uses a work-based pay basis that is not connected to payroll")
-	default:
-		return c, payrollCalculationError("employee " + s.EmployeeNumber + " has an unsupported pay basis")
-	}
-	c.gross = roundPayrollMoney(c.gross)
-	basicPay := c.gross
-	c.lines = append(c.lines, payrollLine{lineType: "earning", code: "BASIC", description: "Basic pay", amount: c.gross, taxable: true, pensionable: s.IsPensionable, source: "basic"})
-	c.taxable = c.gross
-	if s.IsPensionable {
-		c.pensionable = c.gross
-	}
-
-	// Recurring pay components.
+	// Recurring pay components and the pension fund's rate version are fetched
+	// once: neither depends on the gross figure, which a net-basis rate has to
+	// solve for below.
 	comps, err := q.ListRecurringPayComponents(ctx, db.ListRecurringPayComponentsParams{
 		CompanyID: companyID, EmployeeID: s.EmployeeID,
 		EffectiveFrom: run.PeriodStart,
@@ -755,178 +736,250 @@ func (h *HRHandler) calculateEmployee(ctx context.Context, q *db.Queries, compan
 	if err != nil {
 		return c, err
 	}
-	for _, pc := range comps {
-		if pc.Kind == "benefit" {
-			return c, payrollCalculationError("pay component " + pc.Code + " is a benefit; benefit valuation is not implemented in payroll")
-		}
-		amount, amountErr := parsePayrollAmount(pc.Amount)
-		if amountErr != nil {
-			return c, amountErr
-		}
-		percent, percentErr := parsePayrollAmount(pc.Percent)
-		if percentErr != nil {
-			return c, percentErr
-		}
-		if percent > 100 {
-			return c, payrollCalculationError("pay component " + pc.Code + " has a percentage above 100")
-		}
-		amt := amount
-		switch pc.CalcMethod {
-		case "fixed", "manual":
-			if !pc.Amount.Valid && !pc.Percent.Valid {
-				return c, payrollCalculationError("pay component " + pc.Code + " has no configured amount")
-			}
-			if !pc.Amount.Valid && pc.Percent.Valid {
-				amt = basicPay * percent / 100
-			}
-		case "percent_of_basic":
-			if !pc.Percent.Valid {
-				return c, payrollCalculationError("pay component " + pc.Code + " has no configured percentage")
-			}
-			amt = basicPay * percent / 100
-		case "per_day_worked":
-			if !pc.Amount.Valid {
-				return c, payrollCalculationError("pay component " + pc.Code + " has no configured daily rate")
-			}
-			amt = amount * c.daysPaid
-		case "per_hour":
-			if !pc.Amount.Valid {
-				return c, payrollCalculationError("pay component " + pc.Code + " has no configured hourly rate")
-			}
-			amt = amount * c.hoursPaid
-		default:
-			return c, payrollCalculationError("pay component " + pc.Code + " has an unsupported calculation method")
-		}
-		if amt < 0 {
-			return c, payrollCalculationError("pay component " + pc.Code + " produced a negative amount")
-		}
-		amt = roundPayrollMoney(amt)
-		if amt == 0 {
-			continue
-		}
-
-		lineType := "earning"
-		source := "allowance"
-		switch pc.Kind {
-		case "earning":
-		case "deduction":
-			lineType = "deduction"
-			source = "adjustment"
-		case "employer_cost":
-			lineType = "employer_cost"
-			source = "statutory"
-		default:
-			return c, payrollCalculationError("pay component " + pc.Code + " has an unsupported kind")
-		}
-		c.lines = append(c.lines, payrollLine{
-			componentID: uint64(pc.ID), lineType: lineType, code: pc.Code,
-			description: pc.Name, amount: amt,
-			taxable: pc.IsTaxable, pensionable: pc.IsPensionable, source: source,
+	var fundRate *db.PensionFundRate
+	if s.IsPensionable && s.PensionFundID.Valid {
+		row, err := q.GetEffectivePensionFundRate(ctx, db.GetEffectivePensionFundRateParams{
+			CompanyID: companyID, PensionFundID: uint64(s.PensionFundID.Int64),
+			EffectiveFrom: run.PayDate, EffectiveTo: sql.NullTime{Time: run.PayDate, Valid: true},
 		})
-		switch pc.Kind {
-		case "earning":
-			c.gross += amt
-			if pc.IsTaxable {
-				c.taxable += amt
-			}
-			if pc.IsPensionable {
-				c.pensionable += amt
-			}
-		case "deduction":
-			c.otherDed += amt
-		case "employer_cost":
-			c.erOther += amt
+		switch {
+		case err == nil:
+			fundRate = &row
+		case errors.Is(err, sql.ErrNoRows):
+		default:
+			return c, err
 		}
 	}
-	c.gross = roundPayrollMoney(c.gross)
-	c.taxable = roundPayrollMoney(c.taxable)
-	c.pensionable = roundPayrollMoney(c.pensionable)
-	c.otherDed = roundPayrollMoney(c.otherDed)
 
-	// PAYE from tax bands on taxable pay.
-	for _, b := range bands {
-		from, err := strconv.ParseFloat(b.FromAmount, 64)
-		if err != nil {
-			return c, errors.New("invalid tax band lower bound")
+	// computeForBasic runs the whole deduction stack for one candidate period
+	// gross. strictNet stays off while a net rate is being solved, because a
+	// trial gross below the target legitimately nets negative.
+	computeForBasic := func(basicPay float64, strictNet bool) (employeeCalc, error) {
+		calc := employeeCalc{
+			daysWorked: c.daysWorked, daysPaid: c.daysPaid,
+			hoursWorked: c.hoursWorked, hoursPaid: c.hoursPaid,
 		}
-		to := math.Inf(1)
-		if b.ToAmount.Valid {
-			to, err = strconv.ParseFloat(b.ToAmount.String, 64)
-			if err != nil {
-				return c, errors.New("invalid tax band upper bound")
-			}
+		calc.gross = roundPayrollMoney(basicPay)
+		basicPay = calc.gross
+		calc.lines = append(calc.lines, payrollLine{lineType: "earning", code: "BASIC", description: "Basic pay", amount: calc.gross, taxable: true, pensionable: s.IsPensionable, source: "basic"})
+		calc.taxable = calc.gross
+		if s.IsPensionable {
+			calc.pensionable = calc.gross
 		}
-		rate, err := strconv.ParseFloat(b.Rate, 64)
-		if err != nil || rate < 0 || rate > 1 {
-			return c, errors.New("invalid tax band rate")
-		}
-		taxable := math.Min(c.taxable, to) - from
-		if taxable > 0 {
-			c.paye += taxable * rate
-		}
-	}
-	if c.paye < 0 {
-		c.paye = 0
-	}
-	c.paye = roundPayrollMoney(c.paye)
 
-	// Pension: employee + employer. The pay setup's fund resolves the rate
-	// version in force on the pay date: a fixed monthly amount pays that amount
-	// prorated across the period, a percentage applies to pensionable pay, and a
-	// side the version leaves empty falls back to the statutory minimum rate.
-	// Each side switches independently so a fund can fix one and leave the
-	// other on rate.
-	if s.IsPensionable {
-		var fundRate *db.PensionFundRate
-		if s.PensionFundID.Valid {
-			row, err := q.GetEffectivePensionFundRate(ctx, db.GetEffectivePensionFundRateParams{
-				CompanyID: companyID, PensionFundID: uint64(s.PensionFundID.Int64),
-				EffectiveFrom: run.PayDate, EffectiveTo: sql.NullTime{Time: run.PayDate, Valid: true},
-			})
-			switch {
-			case err == nil:
-				fundRate = &row
-			case errors.Is(err, sql.ErrNoRows):
+		for _, pc := range comps {
+			if pc.Kind == "benefit" {
+				return calc, payrollCalculationError("pay component " + pc.Code + " is a benefit; benefit valuation is not implemented in payroll")
+			}
+			amount, amountErr := parsePayrollAmount(pc.Amount)
+			if amountErr != nil {
+				return calc, amountErr
+			}
+			percent, percentErr := parsePayrollAmount(pc.Percent)
+			if percentErr != nil {
+				return calc, percentErr
+			}
+			if percent > 100 {
+				return calc, payrollCalculationError("pay component " + pc.Code + " has a percentage above 100")
+			}
+			amt := amount
+			switch pc.CalcMethod {
+			case "fixed", "manual":
+				if !pc.Amount.Valid && !pc.Percent.Valid {
+					return calc, payrollCalculationError("pay component " + pc.Code + " has no configured amount")
+				}
+				if !pc.Amount.Valid && pc.Percent.Valid {
+					amt = basicPay * percent / 100
+				}
+			case "percent_of_basic":
+				if !pc.Percent.Valid {
+					return calc, payrollCalculationError("pay component " + pc.Code + " has no configured percentage")
+				}
+				amt = basicPay * percent / 100
+			case "per_day_worked":
+				if !pc.Amount.Valid {
+					return calc, payrollCalculationError("pay component " + pc.Code + " has no configured daily rate")
+				}
+				amt = amount * calc.daysPaid
+			case "per_hour":
+				if !pc.Amount.Valid {
+					return calc, payrollCalculationError("pay component " + pc.Code + " has no configured hourly rate")
+				}
+				amt = amount * calc.hoursPaid
 			default:
-				return c, err
+				return calc, payrollCalculationError("pay component " + pc.Code + " has an unsupported calculation method")
+			}
+			if amt < 0 {
+				return calc, payrollCalculationError("pay component " + pc.Code + " produced a negative amount")
+			}
+			amt = roundPayrollMoney(amt)
+			if amt == 0 {
+				continue
+			}
+
+			lineType := "earning"
+			source := "allowance"
+			switch pc.Kind {
+			case "earning":
+			case "deduction":
+				lineType = "deduction"
+				source = "adjustment"
+			case "employer_cost":
+				lineType = "employer_cost"
+				source = "statutory"
+			default:
+				return calc, payrollCalculationError("pay component " + pc.Code + " has an unsupported kind")
+			}
+			calc.lines = append(calc.lines, payrollLine{
+				componentID: uint64(pc.ID), lineType: lineType, code: pc.Code,
+				description: pc.Name, amount: amt,
+				taxable: pc.IsTaxable, pensionable: pc.IsPensionable, source: source,
+			})
+			switch pc.Kind {
+			case "earning":
+				calc.gross += amt
+				if pc.IsTaxable {
+					calc.taxable += amt
+				}
+				if pc.IsPensionable {
+					calc.pensionable += amt
+				}
+			case "deduction":
+				calc.otherDed += amt
+			case "employer_cost":
+				calc.erOther += amt
 			}
 		}
-		if fundRate == nil {
-			c.empPension = roundPayrollMoney(c.pensionable * pensionRate / 100)
-			c.erPension = roundPayrollMoney(c.pensionable * erPensionRate / 100)
+		calc.gross = roundPayrollMoney(calc.gross)
+		calc.taxable = roundPayrollMoney(calc.taxable)
+		calc.pensionable = roundPayrollMoney(calc.pensionable)
+		calc.otherDed = roundPayrollMoney(calc.otherDed)
+
+		// PAYE from tax bands on taxable pay.
+		for _, b := range bands {
+			from, err := strconv.ParseFloat(b.FromAmount, 64)
+			if err != nil {
+				return calc, errors.New("invalid tax band lower bound")
+			}
+			to := math.Inf(1)
+			if b.ToAmount.Valid {
+				to, err = strconv.ParseFloat(b.ToAmount.String, 64)
+				if err != nil {
+					return calc, errors.New("invalid tax band upper bound")
+				}
+			}
+			rate, err := strconv.ParseFloat(b.Rate, 64)
+			if err != nil || rate < 0 || rate > 1 {
+				return calc, errors.New("invalid tax band rate")
+			}
+			taxable := math.Min(calc.taxable, to) - from
+			if taxable > 0 {
+				calc.paye += taxable * rate
+			}
+		}
+		if calc.paye < 0 {
+			calc.paye = 0
+		}
+		calc.paye = roundPayrollMoney(calc.paye)
+
+		// Pension: employee + employer. The pay setup's fund resolves the rate
+		// version in force on the pay date: a fixed monthly amount pays that amount
+		// prorated across the period, a percentage applies to pensionable pay, and a
+		// side the version leaves empty falls back to the statutory minimum rate.
+		// Each side switches independently so a fund can fix one and leave the
+		// other on rate.
+		if s.IsPensionable {
+			if fundRate == nil {
+				calc.empPension = roundPayrollMoney(calc.pensionable * pensionRate / 100)
+				calc.erPension = roundPayrollMoney(calc.pensionable * erPensionRate / 100)
+			} else {
+				var err error
+				calc.empPension, err = pensionContribution(fundRate.EmployeeAmount, fundRate.EmployeeRate, calc.pensionable, pensionRate, periodMonths)
+				if err != nil {
+					return calc, payrollCalculationError("the pension fund on employee " + s.EmployeeNumber + " has invalid employee contribution terms")
+				}
+				calc.erPension, err = pensionContribution(fundRate.EmployerAmount, fundRate.EmployerRate, calc.pensionable, erPensionRate, periodMonths)
+				if err != nil {
+					return calc, payrollCalculationError("the pension fund on employee " + s.EmployeeNumber + " has invalid employer contribution terms")
+				}
+			}
+		}
+		calc.erOther = roundPayrollMoney(calc.erOther)
+		calc.erTotal = roundPayrollMoney(calc.gross + calc.erPension + calc.erOther)
+		if calc.paye > 0 {
+			calc.lines = append(calc.lines, payrollLine{lineType: "statutory", code: "PAYE", description: "PAYE", amount: calc.paye, source: "statutory"})
+		}
+		if calc.empPension > 0 {
+			calc.lines = append(calc.lines, payrollLine{lineType: "statutory", code: "EE_PENSION", description: "Employee pension", amount: calc.empPension, source: "statutory"})
+		}
+		if calc.erPension > 0 {
+			calc.lines = append(calc.lines, payrollLine{lineType: "employer_cost", code: "ER_PENSION", description: "Employer pension", amount: calc.erPension, source: "statutory"})
+		}
+
+		calc.net = roundPayrollMoney(calc.gross - calc.paye - calc.empPension - calc.otherDed)
+		if calc.net < 0 && strictNet {
+			return calc, payrollCalculationError("employee " + s.EmployeeNumber + " has deductions greater than gross pay")
+		}
+
+		details, _ := json.Marshal(map[string]any{
+			"basis": s.PayBasis, "rate_basis": s.RateBasis, "frequency": s.PayFrequency, "days_paid": calc.daysPaid,
+		})
+		calc.details = details
+		return calc, nil
+	}
+
+	// The units the standing rate multiplies into a period figure: months for a
+	// salary, days for a daily wage, hours for an hourly rate.
+	var units float64
+	switch s.PayBasis {
+	case "monthly_salary":
+		units = periodMonths
+	case "daily_wage":
+		units = c.daysPaid
+	case "hourly":
+		units = c.hoursPaid
+	case "piece_rate", "task_based":
+		return c, payrollCalculationError("employee " + s.EmployeeNumber + " uses a work-based pay basis that is not connected to payroll")
+	default:
+		return c, payrollCalculationError("employee " + s.EmployeeNumber + " has an unsupported pay basis")
+	}
+
+	if s.RateBasis != "net" {
+		return computeForBasic(baseRate*units, true)
+	}
+
+	// Net basis: base_rate is the take-home target, so find the period gross
+	// whose PAYE + pension + deductions leave exactly that much. Net is
+	// monotonic in gross, which makes bisection exact rather than approximate.
+	target := baseRate * units
+	lo, hi := target, target*3+1000
+	for i := 0; i < 10; i++ {
+		probe, err := computeForBasic(hi, false)
+		if err != nil {
+			return c, err
+		}
+		if probe.net >= target {
+			break
+		}
+		hi *= 2
+		if i == 9 {
+			return c, payrollCalculationError("employee " + s.EmployeeNumber +
+				" cannot reach the net rate - deductions consume the whole gross")
+		}
+	}
+	for i := 0; i < 50; i++ {
+		mid := (lo + hi) / 2
+		calc, err := computeForBasic(mid, false)
+		if err != nil {
+			return c, err
+		}
+		if calc.net < target {
+			lo = mid
 		} else {
-			c.empPension, err = pensionContribution(fundRate.EmployeeAmount, fundRate.EmployeeRate, c.pensionable, pensionRate, periodMonths)
-			if err != nil {
-				return c, payrollCalculationError("the pension fund on employee " + s.EmployeeNumber + " has invalid employee contribution terms")
-			}
-			c.erPension, err = pensionContribution(fundRate.EmployerAmount, fundRate.EmployerRate, c.pensionable, erPensionRate, periodMonths)
-			if err != nil {
-				return c, payrollCalculationError("the pension fund on employee " + s.EmployeeNumber + " has invalid employer contribution terms")
-			}
+			hi = mid
 		}
 	}
-	c.erOther = roundPayrollMoney(c.erOther)
-	c.erTotal = roundPayrollMoney(c.gross + c.erPension + c.erOther)
-	if c.paye > 0 {
-		c.lines = append(c.lines, payrollLine{lineType: "statutory", code: "PAYE", description: "PAYE", amount: c.paye, source: "statutory"})
-	}
-	if c.empPension > 0 {
-		c.lines = append(c.lines, payrollLine{lineType: "statutory", code: "EE_PENSION", description: "Employee pension", amount: c.empPension, source: "statutory"})
-	}
-	if c.erPension > 0 {
-		c.lines = append(c.lines, payrollLine{lineType: "employer_cost", code: "ER_PENSION", description: "Employer pension", amount: c.erPension, source: "statutory"})
-	}
-
-	c.net = roundPayrollMoney(c.gross - c.paye - c.empPension - c.otherDed)
-	if c.net < 0 {
-		return c, payrollCalculationError("employee " + s.EmployeeNumber + " has deductions greater than gross pay")
-	}
-
-	details, _ := json.Marshal(map[string]any{
-		"basis": s.PayBasis, "frequency": s.PayFrequency, "days_paid": c.daysPaid,
-	})
-	c.details = details
-	return c, nil
+	return computeForBasic(hi, true)
 }
 
 func parsePayrollAmount(value sql.NullString) (float64, error) {

@@ -98,6 +98,9 @@ func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		BaseRate           string  `json:"base_rate"`
 		PayBasis           string  `json:"pay_basis"`
+		// "gross" reads base_rate as what the employee earns; "net" reads it as
+		// the take-home target and grosses it up through PAYE and pension.
+		RateBasis          string  `json:"rate_basis"`
 		PayFrequency       string  `json:"pay_frequency"`
 		IsPensionable      *bool   `json:"is_pensionable"`
 		PensionFundID      string  `json:"pension_fund_id"`
@@ -168,22 +171,18 @@ func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 	// Same math as calculateEmployee, minus pay components (a setup has none yet).
 	daysPaid := periodMonths * 30 / 7 * workWeekDays
 	hoursPaid := daysPaid * dailyHours
-	var gross float64
-	switch req.PayBasis {
-	case "monthly_salary":
-		gross = baseRate * periodMonths
-	case "daily_wage":
-		gross = baseRate * daysPaid
-	case "hourly":
-		gross = baseRate * hoursPaid
+
+	rateBasis := strings.ToLower(strings.TrimSpace(req.RateBasis))
+	if rateBasis == "" {
+		rateBasis = "gross"
 	}
-	gross = roundPayrollMoney(gross)
-	taxable := gross
-	pensionablePay := 0.0
-	if pensionable {
-		pensionablePay = gross
+	if rateBasis != "gross" && rateBasis != "net" {
+		httpx.WriteBadRequest(w, "rate_basis must be gross or net")
+		return
 	}
 
+	// The tax table, its bands and the fund's pension terms are fetched before
+	// the gross figure because a net rate has to be solved against them.
 	taxTable, err := h.q.GetActiveTaxTable(ctx, db.GetActiveTaxTableParams{
 		EffectiveFrom: effectiveOn,
 		EffectiveTo:   sql.NullTime{Time: effectiveOn, Valid: true},
@@ -203,34 +202,33 @@ func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInternalError(w)
 		return
 	}
-	var paye float64
-	for _, b := range bands {
-		from, err := strconv.ParseFloat(b.FromAmount, 64)
-		if err != nil {
-			httpx.WriteError(w, http.StatusUnprocessableEntity, "invalid tax band lower bound")
-			return
-		}
-		to := math.Inf(1)
-		if b.ToAmount.Valid {
-			to, err = strconv.ParseFloat(b.ToAmount.String, 64)
+	payeFor := func(taxable float64) (float64, error) {
+		var paye float64
+		for _, b := range bands {
+			from, err := strconv.ParseFloat(b.FromAmount, 64)
 			if err != nil {
-				httpx.WriteError(w, http.StatusUnprocessableEntity, "invalid tax band upper bound")
-				return
+				return 0, errors.New("invalid tax band lower bound")
+			}
+			to := math.Inf(1)
+			if b.ToAmount.Valid {
+				to, err = strconv.ParseFloat(b.ToAmount.String, 64)
+				if err != nil {
+					return 0, errors.New("invalid tax band upper bound")
+				}
+			}
+			rate, err := strconv.ParseFloat(b.Rate, 64)
+			if err != nil || rate < 0 || rate > 1 {
+				return 0, errors.New("invalid tax band rate")
+			}
+			if slice := math.Min(taxable, to) - from; slice > 0 {
+				paye += slice * rate
 			}
 		}
-		rate, err := strconv.ParseFloat(b.Rate, 64)
-		if err != nil || rate < 0 || rate > 1 {
-			httpx.WriteError(w, http.StatusUnprocessableEntity, "invalid tax band rate")
-			return
+		if paye < 0 {
+			paye = 0
 		}
-		if slice := math.Min(taxable, to) - from; slice > 0 {
-			paye += slice * rate
-		}
+		return roundPayrollMoney(paye), nil
 	}
-	if paye < 0 {
-		paye = 0
-	}
-	paye = roundPayrollMoney(paye)
 
 	// Pension mirrors calculateEmployee: the fund's rate version in force on the
 	// effective date wins — a fixed monthly amount pays that amount prorated by
@@ -239,6 +237,8 @@ func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 	var empPension, erPension float64
 	pensionMode := "none"
 	var pensionFundName any
+	var empAmt, empRate, erAmt, erRate sql.NullString
+	var empStat, erStat float64
 	if pensionable {
 		fund, fundRate, err := h.pensionTermsForEstimate(ctx, scope.CompanyID, req.PensionFundID, effectiveOn)
 		if err != nil {
@@ -255,7 +255,6 @@ func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 		}
 
 		pensionMode = "percent"
-		var empAmt, empRate, erAmt, erRate sql.NullString
 		if fundRate != nil {
 			if fundRate.EmployeeAmount.Valid || fundRate.EmployerAmount.Valid {
 				pensionMode = "fixed_amount"
@@ -264,19 +263,118 @@ func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 			erAmt, erRate = fundRate.EmployerAmount, fundRate.EmployerRate
 		}
 
-		empPension, err = h.pensionSide(ctx, effectiveOn, empAmt, empRate, pensionablePay, "EMP_PENSION_MIN", periodMonths)
-		if err != nil {
-			slog.ErrorContext(ctx, "estimate pay: employee pension rate", "error", err)
-			httpx.WriteError(w, http.StatusUnprocessableEntity, "employee pension rate is not configured for the effective date")
+		// Statutory rates are only read for sides the version leaves empty, and
+		// only once, so the solver below never queries per iteration.
+		if !(empAmt.Valid || empRate.Valid) {
+			empStat, err = h.statutoryRate(ctx, h.q, "EMP_PENSION_MIN", effectiveOn)
+			if err != nil {
+				slog.ErrorContext(ctx, "estimate pay: employee pension rate", "error", err)
+				httpx.WriteError(w, http.StatusUnprocessableEntity, "employee pension rate is not configured for the effective date")
+				return
+			}
+		}
+		if !(erAmt.Valid || erRate.Valid) {
+			erStat, err = h.statutoryRate(ctx, h.q, "ER_PENSION_MIN", effectiveOn)
+			if err != nil {
+				slog.ErrorContext(ctx, "estimate pay: employer pension rate", "error", err)
+				httpx.WriteError(w, http.StatusUnprocessableEntity, "employer pension rate is not configured for the effective date")
+				return
+			}
+		}
+		// A stored term the parser rejects is a configuration error, surfaced
+		// once here rather than inside the solver.
+		if _, err := pensionContribution(empAmt, empRate, 0, 0, periodMonths); err != nil {
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "the pension fund has invalid employee contribution terms")
 			return
 		}
-		erPension, err = h.pensionSide(ctx, effectiveOn, erAmt, erRate, pensionablePay, "ER_PENSION_MIN", periodMonths)
-		if err != nil {
-			slog.ErrorContext(ctx, "estimate pay: employer pension rate", "error", err)
-			httpx.WriteError(w, http.StatusUnprocessableEntity, "employer pension rate is not configured for the effective date")
+		if _, err := pensionContribution(erAmt, erRate, 0, 0, periodMonths); err != nil {
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "the pension fund has invalid employer contribution terms")
 			return
 		}
 	}
+	sideFor := func(amount, rate sql.NullString, pensionablePay, statutory float64) float64 {
+		if amount.Valid || rate.Valid {
+			value, _ := pensionContribution(amount, rate, pensionablePay, 0, periodMonths)
+			return value
+		}
+		return roundPayrollMoney(pensionablePay * statutory / 100)
+	}
+
+	// The units the standing rate multiplies into a period figure.
+	var units float64
+	switch req.PayBasis {
+	case "monthly_salary":
+		units = periodMonths
+	case "daily_wage":
+		units = daysPaid
+	case "hourly":
+		units = hoursPaid
+	}
+
+	// Net is monotonic in gross, so a net rate is solved by bisection - the same
+	// approach calculateEmployee uses on the engine side.
+	var gross float64
+	if rateBasis == "net" {
+		target := baseRate * units
+		netFor := func(candidate float64) (float64, error) {
+			paye, err := payeFor(candidate)
+			if err != nil {
+				return 0, err
+			}
+			pensionablePay := 0.0
+			if pensionable {
+				pensionablePay = candidate
+			}
+			return roundPayrollMoney(candidate - paye - sideFor(empAmt, empRate, pensionablePay, empStat)), nil
+		}
+		lo, hi := target, target*3+1000
+		for i := 0; i < 10; i++ {
+			n, err := netFor(hi)
+			if err != nil {
+				httpx.WriteError(w, http.StatusUnprocessableEntity, "invalid tax configuration")
+				return
+			}
+			if n >= target {
+				break
+			}
+			hi *= 2
+			if i == 9 {
+				httpx.WriteError(w, http.StatusUnprocessableEntity,
+					"the net rate cannot be reached - deductions consume the whole gross")
+				return
+			}
+		}
+		for i := 0; i < 50; i++ {
+			mid := (lo + hi) / 2
+			n, err := netFor(mid)
+			if err != nil {
+				httpx.WriteError(w, http.StatusUnprocessableEntity, "invalid tax configuration")
+				return
+			}
+			if n < target {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		gross = hi
+	} else {
+		gross = baseRate * units
+	}
+	gross = roundPayrollMoney(gross)
+	taxable := gross
+	pensionablePay := 0.0
+	if pensionable {
+		pensionablePay = gross
+	}
+
+	paye, err := payeFor(taxable)
+	if err != nil {
+		httpx.WriteError(w, http.StatusUnprocessableEntity, "invalid tax configuration")
+		return
+	}
+	empPension = sideFor(empAmt, empRate, pensionablePay, empStat)
+	erPension = sideFor(erAmt, erRate, pensionablePay, erStat)
 
 	net := roundPayrollMoney(gross - paye - empPension)
 	if net < 0 {
@@ -285,6 +383,7 @@ func (h *HRHandler) EstimatePay(w http.ResponseWriter, r *http.Request) {
 
 	httpx.WriteSuccess(w, http.StatusOK, map[string]any{
 		"pay_basis":        req.PayBasis,
+		"rate_basis":       rateBasis,
 		"pay_frequency":    req.PayFrequency,
 		"period_months":    roundPayrollMoney(periodMonths),
 		"days_paid":        roundPayrollMoney(daysPaid),
@@ -346,19 +445,6 @@ func (h *HRHandler) pensionTermsForEstimate(ctx context.Context, companyID uint6
 		return db.PensionFund{}, nil, err
 	}
 	return fund, &rate, nil
-}
-
-// pensionSide computes one side of the estimate: the version's fixed amount or
-// percentage when set, otherwise the statutory minimum rate.
-func (h *HRHandler) pensionSide(ctx context.Context, on time.Time, amount, rate sql.NullString, pensionable float64, statutoryCode string, periodMonths float64) (float64, error) {
-	if amount.Valid || rate.Valid {
-		return pensionContribution(amount, rate, pensionable, 0, periodMonths)
-	}
-	statutory, err := h.statutoryRate(ctx, h.q, statutoryCode, on)
-	if err != nil {
-		return 0, err
-	}
-	return roundPayrollMoney(pensionable * statutory / 100), nil
 }
 
 // ---------------------------------------------------------------------------

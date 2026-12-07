@@ -1010,6 +1010,7 @@ type EmployeePaySetup struct {
 	ApprovedAt         sql.NullTime   `json:"approved_at"`
 	CreatedAt          time.Time      `json:"created_at"`
 	UpdatedAt          time.Time      `json:"updated_at"`
+	RateBasis          string         `json:"rate_basis"`
 }
 
 type EmployeePaymentAccount struct {

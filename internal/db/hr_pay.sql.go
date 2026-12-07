@@ -293,7 +293,7 @@ func (q *Queries) DeleteEmployeePayComponent(ctx context.Context, arg DeleteEmpl
 }
 
 const getActivePaySetup = `-- name: GetActivePaySetup :one
-SELECT id, public_id, company_id, employee_id, contract_id, pay_group_id, pay_basis, pay_frequency, base_rate, currency, overtime_eligible, paid_public_holidays, is_pensionable, pension_fund_id, effective_from, effective_to, status, reason, requested_by_user_id, approved_by_user_id, approved_at, created_at, updated_at FROM employee_pay_setups
+SELECT id, public_id, company_id, employee_id, contract_id, pay_group_id, pay_basis, pay_frequency, base_rate, currency, overtime_eligible, paid_public_holidays, is_pensionable, pension_fund_id, effective_from, effective_to, status, reason, requested_by_user_id, approved_by_user_id, approved_at, created_at, updated_at, rate_basis FROM employee_pay_setups
 WHERE company_id = ? AND employee_id = ?
   AND status = 'active'
   AND effective_from <= ?
@@ -349,6 +349,7 @@ func (q *Queries) GetActivePaySetup(ctx context.Context, arg GetActivePaySetupPa
 		&i.ApprovedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RateBasis,
 	)
 	return i, err
 }
@@ -593,7 +594,7 @@ func (q *Queries) GetPayComponentByID(ctx context.Context, arg GetPayComponentBy
 }
 
 const getPaySetup = `-- name: GetPaySetup :one
-SELECT id, public_id, company_id, employee_id, contract_id, pay_group_id, pay_basis, pay_frequency, base_rate, currency, overtime_eligible, paid_public_holidays, is_pensionable, pension_fund_id, effective_from, effective_to, status, reason, requested_by_user_id, approved_by_user_id, approved_at, created_at, updated_at FROM employee_pay_setups
+SELECT id, public_id, company_id, employee_id, contract_id, pay_group_id, pay_basis, pay_frequency, base_rate, currency, overtime_eligible, paid_public_holidays, is_pensionable, pension_fund_id, effective_from, effective_to, status, reason, requested_by_user_id, approved_by_user_id, approved_at, created_at, updated_at, rate_basis FROM employee_pay_setups
 WHERE company_id = ? AND public_id = ?
 `
 
@@ -629,12 +630,13 @@ func (q *Queries) GetPaySetup(ctx context.Context, arg GetPaySetupParams) (Emplo
 		&i.ApprovedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RateBasis,
 	)
 	return i, err
 }
 
 const getPaySetupByID = `-- name: GetPaySetupByID :one
-SELECT id, public_id, company_id, employee_id, contract_id, pay_group_id, pay_basis, pay_frequency, base_rate, currency, overtime_eligible, paid_public_holidays, is_pensionable, pension_fund_id, effective_from, effective_to, status, reason, requested_by_user_id, approved_by_user_id, approved_at, created_at, updated_at FROM employee_pay_setups
+SELECT id, public_id, company_id, employee_id, contract_id, pay_group_id, pay_basis, pay_frequency, base_rate, currency, overtime_eligible, paid_public_holidays, is_pensionable, pension_fund_id, effective_from, effective_to, status, reason, requested_by_user_id, approved_by_user_id, approved_at, created_at, updated_at, rate_basis FROM employee_pay_setups
 WHERE company_id = ? AND id = ?
 `
 
@@ -670,12 +672,13 @@ func (q *Queries) GetPaySetupByID(ctx context.Context, arg GetPaySetupByIDParams
 		&i.ApprovedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RateBasis,
 	)
 	return i, err
 }
 
 const getPaySetupDetail = `-- name: GetPaySetupDetail :one
-SELECT s.id, s.public_id, s.company_id, s.employee_id, s.contract_id, s.pay_group_id, s.pay_basis, s.pay_frequency, s.base_rate, s.currency, s.overtime_eligible, s.paid_public_holidays, s.is_pensionable, s.pension_fund_id, s.effective_from, s.effective_to, s.status, s.reason, s.requested_by_user_id, s.approved_by_user_id, s.approved_at, s.created_at, s.updated_at,
+SELECT s.id, s.public_id, s.company_id, s.employee_id, s.contract_id, s.pay_group_id, s.pay_basis, s.pay_frequency, s.base_rate, s.currency, s.overtime_eligible, s.paid_public_holidays, s.is_pensionable, s.pension_fund_id, s.effective_from, s.effective_to, s.status, s.reason, s.requested_by_user_id, s.approved_by_user_id, s.approved_at, s.created_at, s.updated_at, s.rate_basis,
        emp.public_id AS employee_public_id, emp.employee_number,
        emp.first_name, emp.last_name,
        pg.public_id AS pay_group_public_id,
@@ -726,6 +729,7 @@ type GetPaySetupDetailRow struct {
 	ApprovedAt                  sql.NullTime   `json:"approved_at"`
 	CreatedAt                   time.Time      `json:"created_at"`
 	UpdatedAt                   time.Time      `json:"updated_at"`
+	RateBasis                   string         `json:"rate_basis"`
 	EmployeePublicID            []byte         `json:"employee_public_id"`
 	EmployeeNumber              string         `json:"employee_number"`
 	FirstName                   string         `json:"first_name"`
@@ -776,6 +780,7 @@ func (q *Queries) GetPaySetupDetail(ctx context.Context, arg GetPaySetupDetailPa
 		&i.ApprovedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RateBasis,
 		&i.EmployeePublicID,
 		&i.EmployeeNumber,
 		&i.FirstName,
@@ -799,7 +804,7 @@ func (q *Queries) GetPaySetupDetail(ctx context.Context, arg GetPaySetupDetailPa
 }
 
 const getPrecedingSupersededPaySetup = `-- name: GetPrecedingSupersededPaySetup :one
-SELECT id, public_id, company_id, employee_id, contract_id, pay_group_id, pay_basis, pay_frequency, base_rate, currency, overtime_eligible, paid_public_holidays, is_pensionable, pension_fund_id, effective_from, effective_to, status, reason, requested_by_user_id, approved_by_user_id, approved_at, created_at, updated_at FROM employee_pay_setups
+SELECT id, public_id, company_id, employee_id, contract_id, pay_group_id, pay_basis, pay_frequency, base_rate, currency, overtime_eligible, paid_public_holidays, is_pensionable, pension_fund_id, effective_from, effective_to, status, reason, requested_by_user_id, approved_by_user_id, approved_at, created_at, updated_at, rate_basis FROM employee_pay_setups
 WHERE company_id = ? AND employee_id = ?
   AND status = 'superseded'
 ORDER BY effective_from DESC, id DESC
@@ -841,6 +846,7 @@ func (q *Queries) GetPrecedingSupersededPaySetup(ctx context.Context, arg GetPre
 		&i.ApprovedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RateBasis,
 	)
 	return i, err
 }
@@ -900,13 +906,13 @@ func (q *Queries) InsertPayComponent(ctx context.Context, arg InsertPayComponent
 const insertPaySetup = `-- name: InsertPaySetup :execresult
 INSERT INTO employee_pay_setups (
   public_id, company_id, employee_id, contract_id, pay_group_id,
-  pay_basis, pay_frequency, base_rate, currency,
+  pay_basis, rate_basis, pay_frequency, base_rate, currency,
   overtime_eligible, paid_public_holidays, is_pensionable, pension_fund_id,
   effective_from, effective_to, status, reason, requested_by_user_id, approved_by_user_id)
 VALUES (
   ?, ?, ?,
   ?, ?,
-  ?, ?, ?, ?,
+  ?, ?, ?, ?, ?,
   ?, ?, ?,
   ?,
   ?, ?, ?,
@@ -920,6 +926,7 @@ type InsertPaySetupParams struct {
 	ContractID         uint64         `json:"contract_id"`
 	PayGroupID         uint64         `json:"pay_group_id"`
 	PayBasis           string         `json:"pay_basis"`
+	RateBasis          string         `json:"rate_basis"`
 	PayFrequency       string         `json:"pay_frequency"`
 	BaseRate           sql.NullString `json:"base_rate"`
 	Currency           string         `json:"currency"`
@@ -943,6 +950,7 @@ func (q *Queries) InsertPaySetup(ctx context.Context, arg InsertPaySetupParams) 
 		arg.ContractID,
 		arg.PayGroupID,
 		arg.PayBasis,
+		arg.RateBasis,
 		arg.PayFrequency,
 		arg.BaseRate,
 		arg.Currency,
@@ -1172,7 +1180,7 @@ func (q *Queries) ListPayComponents(ctx context.Context, arg ListPayComponentsPa
 }
 
 const listPaySetupRoster = `-- name: ListPaySetupRoster :many
-SELECT s.id, s.public_id, s.employee_id, s.contract_id, s.pay_basis, s.pay_frequency,
+SELECT s.id, s.public_id, s.employee_id, s.contract_id, s.pay_basis, s.rate_basis, s.pay_frequency,
        s.base_rate, s.currency, s.overtime_eligible, s.paid_public_holidays,
        s.is_pensionable, s.pension_fund_id, s.effective_from, s.effective_to
 FROM employee_pay_setups s
@@ -1196,6 +1204,7 @@ type ListPaySetupRosterRow struct {
 	EmployeeID         uint64         `json:"employee_id"`
 	ContractID         uint64         `json:"contract_id"`
 	PayBasis           string         `json:"pay_basis"`
+	RateBasis          string         `json:"rate_basis"`
 	PayFrequency       string         `json:"pay_frequency"`
 	BaseRate           sql.NullString `json:"base_rate"`
 	Currency           string         `json:"currency"`
@@ -1230,6 +1239,7 @@ func (q *Queries) ListPaySetupRoster(ctx context.Context, arg ListPaySetupRoster
 			&i.EmployeeID,
 			&i.ContractID,
 			&i.PayBasis,
+			&i.RateBasis,
 			&i.PayFrequency,
 			&i.BaseRate,
 			&i.Currency,
@@ -1255,7 +1265,7 @@ func (q *Queries) ListPaySetupRoster(ctx context.Context, arg ListPaySetupRoster
 
 const listPaySetups = `-- name: ListPaySetups :many
 
-SELECT s.id, s.public_id, s.employee_id, s.pay_basis, s.pay_frequency, s.base_rate,
+SELECT s.id, s.public_id, s.employee_id, s.pay_basis, s.rate_basis, s.pay_frequency, s.base_rate,
        s.currency, s.overtime_eligible, s.paid_public_holidays, s.is_pensionable,
        s.effective_from, s.effective_to, s.status, s.reason,
        s.approved_at, s.created_at, s.updated_at,
@@ -1300,6 +1310,7 @@ type ListPaySetupsRow struct {
 	PublicID            []byte         `json:"public_id"`
 	EmployeeID          uint64         `json:"employee_id"`
 	PayBasis            string         `json:"pay_basis"`
+	RateBasis           string         `json:"rate_basis"`
 	PayFrequency        string         `json:"pay_frequency"`
 	BaseRate            sql.NullString `json:"base_rate"`
 	Currency            string         `json:"currency"`
@@ -1356,6 +1367,7 @@ func (q *Queries) ListPaySetups(ctx context.Context, arg ListPaySetupsParams) ([
 			&i.PublicID,
 			&i.EmployeeID,
 			&i.PayBasis,
+			&i.RateBasis,
 			&i.PayFrequency,
 			&i.BaseRate,
 			&i.Currency,

@@ -185,7 +185,7 @@ WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id');
 -- ---------------------------------------------------------------------------
 
 -- name: ListPaySetups :many
-SELECT s.id, s.public_id, s.employee_id, s.pay_basis, s.pay_frequency, s.base_rate,
+SELECT s.id, s.public_id, s.employee_id, s.pay_basis, s.rate_basis, s.pay_frequency, s.base_rate,
        s.currency, s.overtime_eligible, s.paid_public_holidays, s.is_pensionable,
        s.effective_from, s.effective_to, s.status, s.reason,
        s.approved_at, s.created_at, s.updated_at,
@@ -277,7 +277,7 @@ LIMIT 1;
 -- is built from, and it is deliberately not "every employee": somebody on a setup
 -- that has been superseded or cancelled drops out of the run by itself.
 -- name: ListPaySetupRoster :many
-SELECT s.id, s.public_id, s.employee_id, s.contract_id, s.pay_basis, s.pay_frequency,
+SELECT s.id, s.public_id, s.employee_id, s.contract_id, s.pay_basis, s.rate_basis, s.pay_frequency,
        s.base_rate, s.currency, s.overtime_eligible, s.paid_public_holidays,
        s.is_pensionable, s.pension_fund_id, s.effective_from, s.effective_to
 FROM employee_pay_setups s
@@ -290,13 +290,13 @@ ORDER BY s.employee_id;
 -- name: InsertPaySetup :execresult
 INSERT INTO employee_pay_setups (
   public_id, company_id, employee_id, contract_id, pay_group_id,
-  pay_basis, pay_frequency, base_rate, currency,
+  pay_basis, rate_basis, pay_frequency, base_rate, currency,
   overtime_eligible, paid_public_holidays, is_pensionable, pension_fund_id,
   effective_from, effective_to, status, reason, requested_by_user_id, approved_by_user_id)
 VALUES (
   sqlc.arg('public_id'), sqlc.arg('company_id'), sqlc.arg('employee_id'),
   sqlc.arg('contract_id'), sqlc.arg('pay_group_id'),
-  sqlc.arg('pay_basis'), sqlc.arg('pay_frequency'), sqlc.narg('base_rate'), sqlc.arg('currency'),
+  sqlc.arg('pay_basis'), sqlc.arg('rate_basis'), sqlc.arg('pay_frequency'), sqlc.narg('base_rate'), sqlc.arg('currency'),
   sqlc.arg('overtime_eligible'), sqlc.arg('paid_public_holidays'), sqlc.arg('is_pensionable'),
   sqlc.narg('pension_fund_id'),
   sqlc.arg('effective_from'), sqlc.narg('effective_to'), sqlc.arg('status'),

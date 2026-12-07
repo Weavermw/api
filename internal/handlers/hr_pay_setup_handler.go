@@ -95,6 +95,7 @@ type PaySetupListView struct {
 	PayGroupCode       string `json:"pay_group_code"`
 	PayGroupName       string `json:"pay_group_name"`
 	PayBasis           string `json:"pay_basis"`
+	RateBasis          string `json:"rate_basis"`
 	PayFrequency       string `json:"pay_frequency"`
 	BaseRate           any    `json:"base_rate"`
 	Currency           string `json:"currency"`
@@ -217,6 +218,7 @@ func (h *HRHandler) listPaySetups(w http.ResponseWriter, r *http.Request, scope 
 			PayGroupCode:       row.PayGroupCode,
 			PayGroupName:       row.PayGroupName,
 			PayBasis:           row.PayBasis,
+			RateBasis:          row.RateBasis,
 			PayFrequency:       row.PayFrequency,
 			BaseRate:           nullStr(row.BaseRate),
 			Currency:           row.Currency,
@@ -316,6 +318,10 @@ type CreatePaySetupRequest struct {
 	ContractID         string       `json:"contract_id,omitempty"`
 	PayGroupID         string       `json:"pay_group_id"`
 	PayBasis           string       `json:"pay_basis"`
+	// Whether base_rate is the gross figure or the net take-home target. Only the
+	// three time-based bases carry a rate, so 'net' is refused on the work-based
+	// ones where there is nothing to gross up.
+	RateBasis          string       `json:"rate_basis,omitempty"`
 	BaseRate           decimalInput `json:"base_rate"`
 	EffectiveFrom      string       `json:"effective_from"`
 	Currency           string       `json:"currency,omitempty"`
@@ -429,6 +435,18 @@ func (h *HRHandler) createPaySetup(ctx context.Context, r *http.Request, w http.
 	}
 	baseRate, ok := baseRateField(w, basis, req.BaseRate)
 	if !ok {
+		return
+	}
+	rateBasis := strings.ToLower(strings.TrimSpace(req.RateBasis))
+	if rateBasis == "" {
+		rateBasis = "gross"
+	}
+	if rateBasis != "gross" && rateBasis != "net" {
+		httpx.WriteBadRequest(w, "rate_basis must be gross or net")
+		return
+	}
+	if rateBasis == "net" && !hr.BasisNeedsRate(basis) {
+		httpx.WriteBadRequest(w, "rate_basis net only applies to a standing rate; "+basis+" is paid from approved work items")
 		return
 	}
 	currency, ok := currencyField(w, req.Currency)
@@ -560,6 +578,7 @@ func (h *HRHandler) createPaySetup(ctx context.Context, r *http.Request, w http.
 			ContractID:         contract.ID,
 			PayGroupID:         group.ID,
 			PayBasis:           basis,
+			RateBasis:          rateBasis,
 			PayFrequency:       group.Frequency,
 			BaseRate:           baseRate,
 			Currency:           currency,
@@ -584,6 +603,7 @@ func (h *HRHandler) createPaySetup(ctx context.Context, r *http.Request, w http.
 		map[string]interface{}{
 			"employee_id":    publicID(employee.PublicID),
 			"pay_basis":      basis,
+			"rate_basis":     rateBasis,
 			"base_rate":      auditValue(baseRate),
 			"currency":       currency,
 			"effective_from": dateOnly(effectiveFrom),
@@ -844,6 +864,7 @@ func (h *HRHandler) ApprovePaySetup(w http.ResponseWriter, r *http.Request) {
 		map[string]interface{}{
 			"employee_id":    publicID(row.EmployeePublicID),
 			"pay_basis":      row.PayBasis,
+			"rate_basis":     row.RateBasis,
 			"base_rate":      auditValue(row.BaseRate),
 			"effective_from": dateOnly(row.EffectiveFrom),
 			"status":         "pending -> active",
@@ -950,6 +971,7 @@ func (h *HRHandler) CancelPaySetup(w http.ResponseWriter, r *http.Request) {
 		map[string]interface{}{
 			"employee_id":        publicID(row.EmployeePublicID),
 			"pay_basis":          row.PayBasis,
+			"rate_basis":         row.RateBasis,
 			"base_rate":          auditValue(row.BaseRate),
 			"effective_from":     dateOnly(row.EffectiveFrom),
 			"status":             row.Status + " -> cancelled",
@@ -1214,6 +1236,7 @@ func paySetupView(row db.GetPaySetupDetailRow, notice *MinimumWageNotice) PaySet
 			PayGroupCode:       row.PayGroupCode,
 			PayGroupName:       row.PayGroupName,
 			PayBasis:           row.PayBasis,
+			RateBasis:          row.RateBasis,
 			PayFrequency:       row.PayFrequency,
 			BaseRate:           nullStr(row.BaseRate),
 			Currency:           row.Currency,
@@ -1248,6 +1271,7 @@ func paySetupSnapshot(row db.EmployeePaySetup) interface{} {
 	}
 	return map[string]interface{}{
 		"pay_basis":      row.PayBasis,
+		"rate_basis":     row.RateBasis,
 		"base_rate":      auditValue(row.BaseRate),
 		"effective_from": dateOnly(row.EffectiveFrom),
 		"effective_to":   auditValue(nullDateOnly(row.EffectiveTo)),

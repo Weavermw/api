@@ -538,7 +538,7 @@ func (q *Queries) InsertTaxTableBand(ctx context.Context, arg InsertTaxTableBand
 }
 
 const listActivePaySetupsForGroup = `-- name: ListActivePaySetupsForGroup :many
-SELECT ps.id, ps.public_id, ps.company_id, ps.employee_id, ps.contract_id, ps.pay_group_id, ps.pay_basis, ps.pay_frequency, ps.base_rate, ps.currency, ps.overtime_eligible, ps.paid_public_holidays, ps.is_pensionable, ps.pension_fund_id, ps.effective_from, ps.effective_to, ps.status, ps.reason, ps.requested_by_user_id, ps.approved_by_user_id, ps.approved_at, ps.created_at, ps.updated_at, e.first_name, e.last_name, e.employee_number,
+SELECT ps.id, ps.public_id, ps.company_id, ps.employee_id, ps.contract_id, ps.pay_group_id, ps.pay_basis, ps.pay_frequency, ps.base_rate, ps.currency, ps.overtime_eligible, ps.paid_public_holidays, ps.is_pensionable, ps.pension_fund_id, ps.effective_from, ps.effective_to, ps.status, ps.reason, ps.requested_by_user_id, ps.approved_by_user_id, ps.approved_at, ps.created_at, ps.updated_at, ps.rate_basis, e.first_name, e.last_name, e.employee_number,
        BIN_TO_UUID(e.public_id) AS employee_public_id,
        c.id AS contract_row_id, c.contract_number,
        c.work_week_days AS contract_work_week_days,
@@ -583,6 +583,7 @@ type ListActivePaySetupsForGroupRow struct {
 	ApprovedAt                 sql.NullTime   `json:"approved_at"`
 	CreatedAt                  time.Time      `json:"created_at"`
 	UpdatedAt                  time.Time      `json:"updated_at"`
+	RateBasis                  string         `json:"rate_basis"`
 	FirstName                  string         `json:"first_name"`
 	LastName                   string         `json:"last_name"`
 	EmployeeNumber             string         `json:"employee_number"`
@@ -631,6 +632,7 @@ func (q *Queries) ListActivePaySetupsForGroup(ctx context.Context, arg ListActiv
 			&i.ApprovedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RateBasis,
 			&i.FirstName,
 			&i.LastName,
 			&i.EmployeeNumber,
