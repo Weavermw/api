@@ -58,10 +58,11 @@ VALUES (
   sqlc.arg('is_fringe_benefit'), sqlc.arg('is_system'), sqlc.arg('is_active'),
   sqlc.narg('gl_code'), sqlc.arg('sort_order'));
 
--- is_system is not in the set list: the six components the payroll writes itself
--- (BASIC, OVERTIME, PAYE, EE_PENSION, ER_PENSION, LOAN_REPAY) keep their flags
--- whatever anybody sends, because the payslip layout and the statutory schedules
--- assume they mean what the seed said.
+-- is_system is not a writable field: the six components the payroll writes itself
+-- (BASIC, OVERTIME, PAYE, EE_PENSION, ER_PENSION, LOAN_REPAY) keep their flag
+-- whatever anybody sends. Everything else on the row - including kind and
+-- calc_method - is editable even on a system row, because a company may need to
+-- re-label or re-flag a line the engine produces.
 -- name: UpdatePayComponent :exec
 UPDATE pay_components
 SET code = sqlc.arg('code'),
@@ -77,7 +78,7 @@ SET code = sqlc.arg('code'),
     gl_code = sqlc.narg('gl_code'),
     sort_order = sqlc.arg('sort_order'),
     updated_at = NOW(6)
-WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id') AND is_system = 0;
+WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id');
 
 -- A seeded component cannot be deleted, only retired, and one that a payslip line
 -- already refers to must keep its row for the run to stay readable (doc 12).

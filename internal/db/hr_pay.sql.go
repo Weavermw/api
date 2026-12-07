@@ -1511,7 +1511,7 @@ SET code = ?,
     gl_code = ?,
     sort_order = ?,
     updated_at = NOW(6)
-WHERE company_id = ? AND id = ? AND is_system = 0
+WHERE company_id = ? AND id = ?
 `
 
 type UpdatePayComponentParams struct {
@@ -1531,10 +1531,11 @@ type UpdatePayComponentParams struct {
 	ID              uint64         `json:"id"`
 }
 
-// is_system is not in the set list: the six components the payroll writes itself
-// (BASIC, OVERTIME, PAYE, EE_PENSION, ER_PENSION, LOAN_REPAY) keep their flags
-// whatever anybody sends, because the payslip layout and the statutory schedules
-// assume they mean what the seed said.
+// is_system is not a writable field: the six components the payroll writes itself
+// (BASIC, OVERTIME, PAYE, EE_PENSION, ER_PENSION, LOAN_REPAY) keep their flag
+// whatever anybody sends. Everything else on the row - including kind and
+// calc_method - is editable even on a system row, because a company may need to
+// re-label or re-flag a line the engine produces.
 func (q *Queries) UpdatePayComponent(ctx context.Context, arg UpdatePayComponentParams) error {
 	_, err := q.db.ExecContext(ctx, updatePayComponent,
 		arg.Code,

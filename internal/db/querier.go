@@ -1516,10 +1516,11 @@ type Querier interface {
 	UpdateJournalEntryTotals(ctx context.Context, arg UpdateJournalEntryTotalsParams) error
 	UpdateLeaveType(ctx context.Context, arg UpdateLeaveTypeParams) error
 	UpdateMaterialRequestHeader(ctx context.Context, arg UpdateMaterialRequestHeaderParams) error
-	// is_system is not in the set list: the six components the payroll writes itself
-	// (BASIC, OVERTIME, PAYE, EE_PENSION, ER_PENSION, LOAN_REPAY) keep their flags
-	// whatever anybody sends, because the payslip layout and the statutory schedules
-	// assume they mean what the seed said.
+	// is_system is not a writable field: the six components the payroll writes itself
+	// (BASIC, OVERTIME, PAYE, EE_PENSION, ER_PENSION, LOAN_REPAY) keep their flag
+	// whatever anybody sends. Everything else on the row - including kind and
+	// calc_method - is editable even on a system row, because a company may need to
+	// re-label or re-flag a line the engine produces.
 	UpdatePayComponent(ctx context.Context, arg UpdatePayComponentParams) error
 	UpdatePayGroup(ctx context.Context, arg UpdatePayGroupParams) error
 	UpdatePaymentBatchTotals(ctx context.Context, arg UpdatePaymentBatchTotalsParams) error

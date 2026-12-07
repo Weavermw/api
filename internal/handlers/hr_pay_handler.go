@@ -27,13 +27,10 @@ import (
 //
 // Three rules shape this file.
 //
-// The six `is_system` rows are not the company's to change. The engine writes them
-// itself (BASIC, OVERTIME, PAYE, the two pension lines, LOAN_REPAY, LEAVE_PAY) and the
-// slip layout and the statutory schedules assume they mean what the seed said, so both
-// the UPDATE statement (which is guarded `AND is_system = 0`) and the handler refuse
-// them outright. Attaching one to an employee is refused for the same reason in the
-// other direction: the engine already writes that line, and a standing BASIC entry
-// would pay basic salary twice.
+// The six `is_system` rows are the engine's own lines (BASIC, OVERTIME, PAYE, the two
+// pension lines, LOAN_REPAY, LEAVE_PAY). The company may edit them - rename, re-flag,
+// re-sort - but the engine still writes the amount, so attaching one to an employee as
+// a standing entry is refused in the other direction: it would pay the line twice.
 //
 // Nothing here is hard-deleted from an employee once a run has used it. Doc 12 sets
 // retention at three years, so DELETE checks the payslip lines first and tells the
@@ -412,10 +409,9 @@ type UpdatePayComponentRequest struct {
 // first), so the handler loads the row, applies only what the caller sent, validates
 // the result and writes it back.
 //
-// A system component is refused before any of that: the three flags on BASIC decide
-// whether pension and PAYE are computed on the right base, and the statement that
-// writes them is guarded `AND is_system = 0` anyway. Saying so here is the difference
-// between a 409 that explains itself and a 200 that changed nothing.
+// A system component is editable like any other row: the engine still writes the
+// line itself, but the company owns what it is called, how it is flagged and
+// where it sorts. Only the flag itself and the code stay fixed.
 func (h *HRHandler) UpdatePayComponent(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -432,12 +428,6 @@ func (h *HRHandler) UpdatePayComponent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if row.IsSystem {
-		httpx.WriteError(w, http.StatusConflict,
-			row.Code+" is written by the payroll engine and cannot be changed")
-		return
-	}
-
 	var req UpdatePayComponentRequest
 	if !decodeBody(w, r, &req) {
 		return
