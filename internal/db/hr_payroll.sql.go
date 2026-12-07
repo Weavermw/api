@@ -551,6 +551,50 @@ func (q *Queries) ListActivePaySetupsForGroup(ctx context.Context, arg ListActiv
 	return items, nil
 }
 
+const listAllTaxTableBands = `-- name: ListAllTaxTableBands :many
+SELECT ttb.tax_table_id, ttb.band_order, ttb.from_amount, ttb.to_amount, ttb.rate
+FROM tax_table_bands ttb
+JOIN tax_tables tt ON tt.id = ttb.tax_table_id
+ORDER BY tt.effective_from DESC, tt.id DESC, ttb.band_order
+`
+
+type ListAllTaxTableBandsRow struct {
+	TaxTableID uint64         `json:"tax_table_id"`
+	BandOrder  uint32         `json:"band_order"`
+	FromAmount string         `json:"from_amount"`
+	ToAmount   sql.NullString `json:"to_amount"`
+	Rate       string         `json:"rate"`
+}
+
+func (q *Queries) ListAllTaxTableBands(ctx context.Context) ([]ListAllTaxTableBandsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAllTaxTableBands)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAllTaxTableBandsRow{}
+	for rows.Next() {
+		var i ListAllTaxTableBandsRow
+		if err := rows.Scan(
+			&i.TaxTableID,
+			&i.BandOrder,
+			&i.FromAmount,
+			&i.ToAmount,
+			&i.Rate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPayrollItemLines = `-- name: ListPayrollItemLines :many
 SELECT l.id, l.line_type, l.code, l.description, l.amount, l.is_taxable, l.is_pensionable, l.source
 FROM payroll_item_lines l
@@ -941,6 +985,55 @@ func (q *Queries) ListTaxTableBands(ctx context.Context, taxTableID uint64) ([]L
 			&i.FromAmount,
 			&i.ToAmount,
 			&i.Rate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaxTables = `-- name: ListTaxTables :many
+SELECT id, code, name, effective_from, effective_to, source_note, status, created_at
+FROM tax_tables
+ORDER BY effective_from DESC, id DESC
+`
+
+type ListTaxTablesRow struct {
+	ID            uint64         `json:"id"`
+	Code          string         `json:"code"`
+	Name          string         `json:"name"`
+	EffectiveFrom time.Time      `json:"effective_from"`
+	EffectiveTo   sql.NullTime   `json:"effective_to"`
+	SourceNote    sql.NullString `json:"source_note"`
+	Status        string         `json:"status"`
+	CreatedAt     time.Time      `json:"created_at"`
+}
+
+func (q *Queries) ListTaxTables(ctx context.Context) ([]ListTaxTablesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTaxTables)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTaxTablesRow{}
+	for rows.Next() {
+		var i ListTaxTablesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.Name,
+			&i.EffectiveFrom,
+			&i.EffectiveTo,
+			&i.SourceNote,
+			&i.Status,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

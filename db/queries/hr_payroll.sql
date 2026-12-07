@@ -83,6 +83,17 @@ FROM tax_table_bands
 WHERE tax_table_id = ?
 ORDER BY band_order;
 
+-- name: ListTaxTables :many
+SELECT id, code, name, effective_from, effective_to, source_note, status, created_at
+FROM tax_tables
+ORDER BY effective_from DESC, id DESC;
+
+-- name: ListAllTaxTableBands :many
+SELECT ttb.tax_table_id, ttb.band_order, ttb.from_amount, ttb.to_amount, ttb.rate
+FROM tax_table_bands ttb
+JOIN tax_tables tt ON tt.id = ttb.tax_table_id
+ORDER BY tt.effective_from DESC, tt.id DESC, ttb.band_order;
+
 -- name: GetStatutoryRate :one
 SELECT value FROM statutory_rates
 WHERE code = ? AND effective_from <= ?

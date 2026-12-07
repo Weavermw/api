@@ -929,6 +929,7 @@ type Querier interface {
 	// Full catalog used inside the registration transaction, which has to clone
 	// every system role and therefore must not page through them.
 	ListAllSystemRoles(ctx context.Context) ([]Role, error)
+	ListAllTaxTableBands(ctx context.Context) ([]ListAllTaxTableBandsRow, error)
 	ListApprovalComments(ctx context.Context, arg ListApprovalCommentsParams) ([]ListApprovalCommentsRow, error)
 	ListApprovalDelegations(ctx context.Context, arg ListApprovalDelegationsParams) ([]ListApprovalDelegationsRow, error)
 	ListApprovalEvents(ctx context.Context, arg ListApprovalEventsParams) ([]ApprovalEvent, error)
@@ -1247,6 +1248,7 @@ type Querier interface {
 	ListSystemRoles(ctx context.Context, arg ListSystemRolesParams) ([]ListSystemRolesRow, error)
 	ListTaxCodes(ctx context.Context, arg ListTaxCodesParams) ([]TaxCode, error)
 	ListTaxTableBands(ctx context.Context, taxTableID uint64) ([]ListTaxTableBandsRow, error)
+	ListTaxTables(ctx context.Context) ([]ListTaxTablesRow, error)
 	// Tenders: procurement opportunities a company issues against a project.
 	// Documents attach through document_links with entity_type='tender'; approval
 	// routing reuses the engine v2 with entity_type='tender' and entity_id = the

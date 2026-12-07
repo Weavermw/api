@@ -275,6 +275,11 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/payroll/runs/{public_id}/cancel", rbac.HRPayrollRun, h.HR.CancelPayrollRun)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/pay-setups/{public_id}/cancel", rbac.HRPayManage, h.HR.CancelPaySetup)
 
+	// Statutory tax tables (platform-managed) and the pay estimate that mirrors
+	// payroll calculation for the pay setup form
+	protect(mux, authMiddleware, permissions, "GET", "/v1/hr/tax-tables", rbac.HRPayView, h.HR.ListTaxTables)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/pay-estimate", rbac.HRPayView, h.HR.EstimatePay)
+
 	// Leave types: the rules behind a balance
 	protect(mux, authMiddleware, permissions, "GET", "/v1/hr/leave-types", rbac.HRLeaveView, h.HR.ListLeaveTypes)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/leave-types", rbac.HRSettingsManage, h.HR.CreateLeaveType)
