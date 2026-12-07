@@ -173,6 +173,8 @@ const (
 	SeriesSI       = "SI"
 	SeriesSR       = "SR"
 	SeriesJE       = "JE"
+	SeriesTRF      = "TRF"
+	SeriesSTK      = "STK"
 	SeriesVAL      = "VAL"
 	SeriesCINV     = "CINV"
 	SeriesRCPT     = "RCPT"
@@ -202,6 +204,8 @@ var defaultNumberSeries = map[string]numberSeries{
 	SeriesSI:       {"SI", "{PREFIX}-{YYYY}-{SEQ:4}", "yearly"},
 	SeriesSR:       {"SR", "{PREFIX}-{YYYY}-{SEQ:4}", "yearly"},
 	SeriesJE:       {"JE", "{PREFIX}-{YYYY}-{SEQ:5}", "yearly"},
+	SeriesTRF:      {"TRF", "{PREFIX}-{YYYY}-{SEQ:4}", "yearly"},
+	SeriesSTK:      {"STK", "{PREFIX}-{YYYY}-{SEQ:4}", "yearly"},
 	SeriesVAL:      {"VAL", "{PREFIX}-{PROJ}-{SEQ:3}", "never"},
 	SeriesCINV:     {"CINV", "{PREFIX}-{YYYY}-{SEQ:4}", "yearly"},
 	SeriesRCPT:     {"RCPT", "{PREFIX}-{YYYY}-{SEQ:4}", "yearly"},

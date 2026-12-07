@@ -15,8 +15,8 @@ const createSiteStoreMovement = `-- name: CreateSiteStoreMovement :execresult
 
 INSERT INTO site_store_movements (
   public_id, company_id, project_id, site_id, movement_date,
-  direction, item, quantity, unit, note, recorded_by_user_id
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  direction, item, catalog_item_id, quantity, unit, note, recorded_by_user_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type CreateSiteStoreMovementParams struct {
@@ -27,6 +27,7 @@ type CreateSiteStoreMovementParams struct {
 	MovementDate     time.Time      `json:"movement_date"`
 	Direction        string         `json:"direction"`
 	Item             string         `json:"item"`
+	CatalogItemID    sql.NullInt64  `json:"catalog_item_id"`
 	Quantity         string         `json:"quantity"`
 	Unit             sql.NullString `json:"unit"`
 	Note             sql.NullString `json:"note"`
@@ -44,6 +45,7 @@ func (q *Queries) CreateSiteStoreMovement(ctx context.Context, arg CreateSiteSto
 		arg.MovementDate,
 		arg.Direction,
 		arg.Item,
+		arg.CatalogItemID,
 		arg.Quantity,
 		arg.Unit,
 		arg.Note,
@@ -67,7 +69,7 @@ func (q *Queries) DeleteSiteStoreMovement(ctx context.Context, arg DeleteSiteSto
 }
 
 const getSiteStoreMovement = `-- name: GetSiteStoreMovement :one
-SELECT id, public_id, company_id, project_id, site_id, movement_date, direction, item, quantity, unit, note, recorded_by_user_id, created_at FROM site_store_movements
+SELECT id, public_id, company_id, project_id, site_id, movement_date, direction, item, quantity, unit, note, recorded_by_user_id, created_at, catalog_item_id FROM site_store_movements
 WHERE company_id = ? AND public_id = ?
 `
 
@@ -93,18 +95,24 @@ func (q *Queries) GetSiteStoreMovement(ctx context.Context, arg GetSiteStoreMove
 		&i.Note,
 		&i.RecordedByUserID,
 		&i.CreatedAt,
+		&i.CatalogItemID,
 	)
 	return i, err
 }
 
 const listSiteStoreMovements = `-- name: ListSiteStoreMovements :many
-SELECT m.public_id, m.movement_date, m.direction, m.item, m.quantity, m.unit,
-       m.note, m.created_at,
+SELECT m.public_id, m.movement_date, m.direction,
+       COALESCE(ci.name, m.item) AS item,
+       COALESCE(u.code, m.unit) AS unit,
+       m.quantity, m.note, m.created_at,
        BIN_TO_UUID(s.public_id) AS site_public_id, s.name AS site_name,
-       TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(u.last_name, ''))) AS recorded_by_name
+       BIN_TO_UUID(ci.public_id) AS catalog_item_public_id,
+       TRIM(CONCAT(COALESCE(u2.first_name, ''), ' ', COALESCE(u2.last_name, ''))) AS recorded_by_name
 FROM site_store_movements m
 JOIN project_sites s ON s.company_id = m.company_id AND s.id = m.site_id
-LEFT JOIN users u ON u.id = m.recorded_by_user_id
+LEFT JOIN catalog_items ci ON ci.company_id = m.company_id AND ci.id = m.catalog_item_id
+LEFT JOIN units_of_measure u ON u.company_id = m.company_id AND u.id = ci.unit_id
+LEFT JOIN users u2 ON u2.id = m.recorded_by_user_id
 WHERE m.company_id = ?
   AND m.project_id = ?
   AND (? IS NULL OR m.site_id = ?)
@@ -127,17 +135,18 @@ type ListSiteStoreMovementsParams struct {
 }
 
 type ListSiteStoreMovementsRow struct {
-	PublicID       []byte         `json:"public_id"`
-	MovementDate   time.Time      `json:"movement_date"`
-	Direction      string         `json:"direction"`
-	Item           string         `json:"item"`
-	Quantity       string         `json:"quantity"`
-	Unit           sql.NullString `json:"unit"`
-	Note           sql.NullString `json:"note"`
-	CreatedAt      time.Time      `json:"created_at"`
-	SitePublicID   string         `json:"site_public_id"`
-	SiteName       string         `json:"site_name"`
-	RecordedByName string         `json:"recorded_by_name"`
+	PublicID            []byte         `json:"public_id"`
+	MovementDate        time.Time      `json:"movement_date"`
+	Direction           string         `json:"direction"`
+	Item                string         `json:"item"`
+	Unit                string         `json:"unit"`
+	Quantity            string         `json:"quantity"`
+	Note                sql.NullString `json:"note"`
+	CreatedAt           time.Time      `json:"created_at"`
+	SitePublicID        string         `json:"site_public_id"`
+	SiteName            string         `json:"site_name"`
+	CatalogItemPublicID string         `json:"catalog_item_public_id"`
+	RecordedByName      string         `json:"recorded_by_name"`
 }
 
 func (q *Queries) ListSiteStoreMovements(ctx context.Context, arg ListSiteStoreMovementsParams) ([]ListSiteStoreMovementsRow, error) {
@@ -167,12 +176,13 @@ func (q *Queries) ListSiteStoreMovements(ctx context.Context, arg ListSiteStoreM
 			&i.MovementDate,
 			&i.Direction,
 			&i.Item,
-			&i.Quantity,
 			&i.Unit,
+			&i.Quantity,
 			&i.Note,
 			&i.CreatedAt,
 			&i.SitePublicID,
 			&i.SiteName,
+			&i.CatalogItemPublicID,
 			&i.RecordedByName,
 		); err != nil {
 			return nil, err
@@ -190,18 +200,21 @@ func (q *Queries) ListSiteStoreMovements(ctx context.Context, arg ListSiteStoreM
 
 const listSiteStoreStock = `-- name: ListSiteStoreStock :many
 SELECT s.public_id AS site_public_id, s.name AS site_name,
-       m.item, m.unit,
+       COALESCE(ci.name, m.item) AS item,
+       COALESCE(u.code, m.unit) AS unit,
        SUM(CASE WHEN m.direction = 'in' THEN m.quantity ELSE 0 END) AS qty_in,
        SUM(CASE WHEN m.direction = 'out' THEN m.quantity ELSE 0 END) AS qty_out,
        SUM(CASE WHEN m.direction = 'in' THEN m.quantity ELSE -m.quantity END) AS balance,
        MAX(m.movement_date) AS last_movement
 FROM site_store_movements m
 JOIN project_sites s ON s.company_id = m.company_id AND s.id = m.site_id
+LEFT JOIN catalog_items ci ON ci.company_id = m.company_id AND ci.id = m.catalog_item_id
+LEFT JOIN units_of_measure u ON u.company_id = m.company_id AND u.id = ci.unit_id
 WHERE m.company_id = ?
   AND m.project_id = ?
   AND (? IS NULL OR m.site_id = ?)
-GROUP BY s.id, s.name, m.item, m.unit
-ORDER BY s.name, m.item
+GROUP BY s.id, s.name, COALESCE(ci.name, m.item), COALESCE(u.code, m.unit)
+ORDER BY s.name, item
 `
 
 type ListSiteStoreStockParams struct {
@@ -211,19 +224,19 @@ type ListSiteStoreStockParams struct {
 }
 
 type ListSiteStoreStockRow struct {
-	SitePublicID []byte         `json:"site_public_id"`
-	SiteName     string         `json:"site_name"`
-	Item         string         `json:"item"`
-	Unit         sql.NullString `json:"unit"`
-	QtyIn        interface{}    `json:"qty_in"`
-	QtyOut       interface{}    `json:"qty_out"`
-	Balance      interface{}    `json:"balance"`
-	LastMovement interface{}    `json:"last_movement"`
+	SitePublicID []byte      `json:"site_public_id"`
+	SiteName     string      `json:"site_name"`
+	Item         string      `json:"item"`
+	Unit         string      `json:"unit"`
+	QtyIn        interface{} `json:"qty_in"`
+	QtyOut       interface{} `json:"qty_out"`
+	Balance      interface{} `json:"balance"`
+	LastMovement interface{} `json:"last_movement"`
 }
 
-// Current stock per item per site: in minus out, grouped. Only positive
-// balances are interesting, but zero-balance rows are kept so a fully issued
-// item still shows its history of movement.
+// Current stock per item per site: in minus out, grouped. Linked catalog items
+// group by catalog id and show the catalog name/unit; free-text rows keep
+// grouping by the typed text.
 func (q *Queries) ListSiteStoreStock(ctx context.Context, arg ListSiteStoreStockParams) ([]ListSiteStoreStockRow, error) {
 	rows, err := q.db.QueryContext(ctx, listSiteStoreStock,
 		arg.CompanyID,

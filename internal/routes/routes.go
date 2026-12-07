@@ -437,6 +437,9 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/catalog/items/{public_id}", rbac.CatalogManage, h.Projects.UpdateCatalogItem)
 	protect(mux, authMiddleware, permissions, "GET", "/v1/catalog/items/{public_id}/prices", rbac.CatalogView, h.Projects.ListCatalogItemPrices)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/catalog/items/{public_id}/prices", rbac.CatalogManage, h.Projects.AddCatalogItemPrice)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/catalog/items/{public_id}/unit-conversions", rbac.CatalogView, h.Projects.ListUnitConversions)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/catalog/items/{public_id}/unit-conversions", rbac.InventoryManageStore, h.Projects.CreateUnitConversion)
+	protect(mux, authMiddleware, permissions, "DELETE", "/v1/catalog/items/{public_id}/unit-conversions", rbac.InventoryManageStore, h.Projects.DeleteUnitConversion)
 
 	// BOQs and budget lines (Phase 4B, doc 6 and 19). Revisions are
 	// copy-on-write; every money column is server-computed and hidden from
@@ -600,6 +603,30 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "GET", "/v1/stock/returns", rbac.InventoryView, h.Projects.ListStockReturns)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/returns", rbac.InventoryIssue, h.Projects.CreateStockReturn)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/returns/{public_id}/post", rbac.InventoryIssue, h.Projects.PostStockReturn)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/issues/{public_id}/cancel", rbac.InventoryIssue, h.Projects.CancelStockIssue)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/returns/{public_id}/cancel", rbac.InventoryIssue, h.Projects.CancelStockReturn)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/stores/{public_id}/locations", rbac.InventoryView, h.Projects.ListStoreLocations)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stores/{public_id}/locations", rbac.InventoryManageStore, h.Projects.CreateStoreLocation)
+	protect(mux, authMiddleware, permissions, "DELETE", "/v1/stores/{public_id}/locations/{code}", rbac.InventoryManageStore, h.Projects.DeleteStoreLocation)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/stock/item-settings", rbac.InventoryView, h.Projects.ListItemStockSettings)
+	protect(mux, authMiddleware, permissions, "PUT", "/v1/stock/item-settings", rbac.InventoryManageStore, h.Projects.UpsertItemStockSetting)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/stock/batches", rbac.InventoryView, h.Projects.ListBatches)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/batches", rbac.InventoryManageStore, h.Projects.CreateBatch)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/adjustments", rbac.InventoryAdjust, h.Projects.PostStockAdjustment)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/stock/reorder", rbac.InventoryView, h.Projects.ListReorderItems)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/stock/valuation", rbac.InventoryReports, h.Projects.StockValuation)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/stock/transfers", rbac.InventoryView, h.Projects.ListStockTransfers)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/transfers", rbac.InventoryManageStore, h.Projects.CreateStockTransfer)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/stock/transfers/{public_id}", rbac.InventoryView, h.Projects.GetStockTransfer)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/transfers/{public_id}/dispatch", rbac.InventoryManageStore, h.Projects.DispatchStockTransfer)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/transfers/{public_id}/receive", rbac.InventoryManageStore, h.Projects.ReceiveStockTransfer)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/transfers/{public_id}/cancel", rbac.InventoryManageStore, h.Projects.CancelStockTransfer)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/stock/stocktakes", rbac.InventoryView, h.Projects.ListStocktakes)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/stocktakes", rbac.InventoryManageStore, h.Projects.CreateStocktake)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/stock/stocktakes/{public_id}", rbac.InventoryView, h.Projects.GetStocktake)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/stocktakes/{public_id}/count", rbac.InventoryManageStore, h.Projects.RecordStocktakeCount)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/stocktakes/{public_id}/post", rbac.InventoryAdjust, h.Projects.PostStocktake)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/stock/stocktakes/{public_id}/cancel", rbac.InventoryManageStore, h.Projects.CancelStocktake)
 
 	// Phase 7: finance (doc section 5). Reads need finance.view; account and
 	// period administration need finance.manage_accounts / finance.period_close;

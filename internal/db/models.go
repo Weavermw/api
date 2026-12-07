@@ -2346,6 +2346,7 @@ type SiteStoreMovement struct {
 	Note             sql.NullString `json:"note"`
 	RecordedByUserID sql.NullInt64  `json:"recorded_by_user_id"`
 	CreatedAt        time.Time      `json:"created_at"`
+	CatalogItemID    sql.NullInt64  `json:"catalog_item_id"`
 }
 
 type StatutoryRate struct {
@@ -2484,6 +2485,62 @@ type StockReturnLine struct {
 	UnitCost      sql.NullString `json:"unit_cost"`
 	ItemCondition string         `json:"item_condition"`
 	Note          sql.NullString `json:"note"`
+}
+
+type StockTransfer struct {
+	ID                 uint64         `json:"id"`
+	PublicID           []byte         `json:"public_id"`
+	CompanyID          uint64         `json:"company_id"`
+	TransferNumber     string         `json:"transfer_number"`
+	FromStoreID        uint64         `json:"from_store_id"`
+	ToStoreID          uint64         `json:"to_store_id"`
+	Status             string         `json:"status"`
+	TransferDate       time.Time      `json:"transfer_date"`
+	DispatchedAt       sql.NullTime   `json:"dispatched_at"`
+	ReceivedAt         sql.NullTime   `json:"received_at"`
+	DispatchedByUserID sql.NullInt64  `json:"dispatched_by_user_id"`
+	ReceivedByUserID   sql.NullInt64  `json:"received_by_user_id"`
+	Notes              sql.NullString `json:"notes"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
+}
+
+type StockTransferLine struct {
+	ID            uint64         `json:"id"`
+	CompanyID     uint64         `json:"company_id"`
+	TransferID    uint64         `json:"transfer_id"`
+	CatalogItemID uint64         `json:"catalog_item_id"`
+	Quantity      string         `json:"quantity"`
+	UnitID        uint64         `json:"unit_id"`
+	QtyReceived   sql.NullString `json:"qty_received"`
+	Note          sql.NullString `json:"note"`
+}
+
+type Stocktake struct {
+	ID              uint64         `json:"id"`
+	PublicID        []byte         `json:"public_id"`
+	CompanyID       uint64         `json:"company_id"`
+	StocktakeNumber string         `json:"stocktake_number"`
+	StoreID         uint64         `json:"store_id"`
+	Status          string         `json:"status"`
+	PlannedDate     time.Time      `json:"planned_date"`
+	CountedAt       sql.NullTime   `json:"counted_at"`
+	PostedAt        sql.NullTime   `json:"posted_at"`
+	CountedByUserID sql.NullInt64  `json:"counted_by_user_id"`
+	PostedByUserID  sql.NullInt64  `json:"posted_by_user_id"`
+	Notes           sql.NullString `json:"notes"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+}
+
+type StocktakeLine struct {
+	ID            uint64         `json:"id"`
+	CompanyID     uint64         `json:"company_id"`
+	StocktakeID   uint64         `json:"stocktake_id"`
+	CatalogItemID uint64         `json:"catalog_item_id"`
+	UnitID        uint64         `json:"unit_id"`
+	SystemQty     string         `json:"system_qty"`
+	CountedQty    sql.NullString `json:"counted_qty"`
 }
 
 type Store struct {

@@ -56,13 +56,14 @@ func (h *ProjectsHandler) CreateSiteStoreMovement(w http.ResponseWriter, r *http
 		return
 	}
 	var body struct {
-		SitePublicID string  `json:"site_public_id"`
-		Direction    string  `json:"direction"`
-		Item         string  `json:"item"`
-		Quantity     float64 `json:"quantity"`
-		Unit         string  `json:"unit"`
-		Note         string  `json:"note"`
-		MovementDate string  `json:"movement_date"`
+		SitePublicID       string  `json:"site_public_id"`
+		Direction          string  `json:"direction"`
+		Item               string  `json:"item"`
+		CatalogItemPublicID string `json:"catalog_item_public_id"`
+		Quantity           float64 `json:"quantity"`
+		Unit               string  `json:"unit"`
+		Note               string  `json:"note"`
+		MovementDate       string  `json:"movement_date"`
 	}
 	if !decodeBody(w, r, &body) {
 		return
@@ -73,6 +74,24 @@ func (h *ProjectsHandler) CreateSiteStoreMovement(w http.ResponseWriter, r *http
 		return
 	}
 	body.Item = strings.TrimSpace(body.Item)
+	var catalogItemID sql.NullInt64
+	if raw := strings.TrimSpace(body.CatalogItemPublicID); raw != "" {
+		idBytes, ok := parsePublicID(w, raw)
+		if !ok {
+			return
+		}
+		item, err := h.q.GetCatalogItemByPublicID(ctx, db.GetCatalogItemByPublicIDParams{
+			CompanyID: scope.CompanyID, PublicID: idBytes,
+		})
+		if err != nil {
+			httpx.WriteBadRequest(w, "catalog item is not known")
+			return
+		}
+		catalogItemID = sql.NullInt64{Int64: int64(item.ID), Valid: true}
+		if body.Item == "" {
+			body.Item = item.Name
+		}
+	}
 	if body.Item == "" {
 		httpx.WriteBadRequest(w, "item is required")
 		return
@@ -99,7 +118,8 @@ func (h *ProjectsHandler) CreateSiteStoreMovement(w http.ResponseWriter, r *http
 	result, err := h.q.CreateSiteStoreMovement(ctx, db.CreateSiteStoreMovementParams{
 		PublicID: buf, CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: site.ID,
 		MovementDate: movementDate, Direction: body.Direction, Item: body.Item,
-		Quantity:         sqlDecimalString(body.Quantity),
+		CatalogItemID:      catalogItemID,
+		Quantity:           sqlDecimalString(body.Quantity),
 		Unit:             sql.NullString{String: strings.TrimSpace(body.Unit), Valid: strings.TrimSpace(body.Unit) != ""},
 		Note:             sql.NullString{String: strings.TrimSpace(body.Note), Valid: strings.TrimSpace(body.Note) != ""},
 		RecordedByUserID: sql.NullInt64{Int64: int64(scope.UserID), Valid: true},
@@ -182,6 +202,7 @@ func (h *ProjectsHandler) ListSiteStoreMovements(w http.ResponseWriter, r *http.
 		Note           any    `json:"note"`
 		SitePublicID   string `json:"site_public_id"`
 		SiteName       string `json:"site_name"`
+		CatalogItemID  string `json:"catalog_item_public_id"`
 		RecordedByName string `json:"recorded_by_name"`
 	}
 	out := make([]movementView, 0, len(rows))
@@ -192,10 +213,11 @@ func (h *ProjectsHandler) ListSiteStoreMovements(w http.ResponseWriter, r *http.
 			Direction:      row.Direction,
 			Item:           row.Item,
 			Quantity:       row.Quantity,
-			Unit:           nullStr(row.Unit),
+			Unit:           row.Unit,
 			Note:           nullStr(row.Note),
 			SitePublicID:   row.SitePublicID,
 			SiteName:       row.SiteName,
+			CatalogItemID:  row.CatalogItemPublicID,
 			RecordedByName: row.RecordedByName,
 		})
 	}
@@ -242,7 +264,7 @@ func (h *ProjectsHandler) ListSiteStoreStock(w http.ResponseWriter, r *http.Requ
 			SitePublicID: publicID(row.SitePublicID),
 			SiteName:     row.SiteName,
 			Item:         row.Item,
-			Unit:         nullStr(row.Unit),
+			Unit:         row.Unit,
 			QtyIn:        sqlDecimal(row.QtyIn),
 			QtyOut:       sqlDecimal(row.QtyOut),
 			Balance:      sqlDecimal(row.Balance),

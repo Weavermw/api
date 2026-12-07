@@ -29,6 +29,8 @@ type Querier interface {
 	AddRfqSupplier(ctx context.Context, arg AddRfqSupplierParams) (sql.Result, error)
 	AddStockIssueLine(ctx context.Context, arg AddStockIssueLineParams) (sql.Result, error)
 	AddStockReturnLine(ctx context.Context, arg AddStockReturnLineParams) (sql.Result, error)
+	AddStockTransferLine(ctx context.Context, arg AddStockTransferLineParams) (sql.Result, error)
+	AddStocktakeLine(ctx context.Context, arg AddStocktakeLineParams) (sql.Result, error)
 	ApplyBoqRevisionScheduleImpact(ctx context.Context, arg ApplyBoqRevisionScheduleImpactParams) (sql.Result, error)
 	// The guard is what makes a double-approve impossible to race: the row is only
 	// written if it is still pending when this runs.
@@ -241,6 +243,8 @@ type Querier interface {
 	CountStockIssues(ctx context.Context, arg CountStockIssuesParams) (int64, error)
 	CountStockLedger(ctx context.Context, arg CountStockLedgerParams) (int64, error)
 	CountStockReturns(ctx context.Context, arg CountStockReturnsParams) (int64, error)
+	CountStockTransfers(ctx context.Context, arg CountStockTransfersParams) (int64, error)
+	CountStocktakes(ctx context.Context, arg CountStocktakesParams) (int64, error)
 	CountSubscriptionInvoices(ctx context.Context, companyID uint64) (int64, error)
 	CountSubscriptionPayments(ctx context.Context, companyID uint64) (int64, error)
 	CountSupplierEvaluations(ctx context.Context, arg CountSupplierEvaluationsParams) (int64, error)
@@ -275,6 +279,8 @@ type Querier interface {
 	CreateAuthorityLimit(ctx context.Context, arg CreateAuthorityLimitParams) (sql.Result, error)
 	CreateBankAccount(ctx context.Context, arg CreateBankAccountParams) (sql.Result, error)
 	CreateBatch(ctx context.Context, arg CreateBatchParams) (sql.Result, error)
+	// Batches (manual entry for batch-tracked items) ------------------------------
+	CreateBatchRow(ctx context.Context, arg CreateBatchRowParams) (sql.Result, error)
 	// Phase 4B: BOQs, revisions, sections, items, resources (doc 6).
 	CreateBoq(ctx context.Context, arg CreateBoqParams) (sql.Result, error)
 	// --- items -------------------------------------------------------------------
@@ -367,8 +373,14 @@ type Querier interface {
 	CreateSiteStoreMovement(ctx context.Context, arg CreateSiteStoreMovementParams) (sql.Result, error)
 	CreateStockIssue(ctx context.Context, arg CreateStockIssueParams) (sql.Result, error)
 	CreateStockReturn(ctx context.Context, arg CreateStockReturnParams) (sql.Result, error)
+	// Stock transfers ------------------------------------------------------------
+	CreateStockTransfer(ctx context.Context, arg CreateStockTransferParams) (sql.Result, error)
+	// Stocktakes -----------------------------------------------------------------
+	CreateStocktake(ctx context.Context, arg CreateStocktakeParams) (sql.Result, error)
 	CreateStore(ctx context.Context, arg CreateStoreParams) (sql.Result, error)
 	CreateStoreLocation(ctx context.Context, arg CreateStoreLocationParams) (sql.Result, error)
+	// Store locations ------------------------------------------------------------
+	CreateStoreLocationNamed(ctx context.Context, arg CreateStoreLocationNamedParams) (sql.Result, error)
 	CreateSubscription(ctx context.Context, arg CreateSubscriptionParams) (sql.Result, error)
 	CreateSubscriptionInvoice(ctx context.Context, arg CreateSubscriptionInvoiceParams) (sql.Result, error)
 	// Subscription payments -------------------------------------------------------
@@ -398,6 +410,7 @@ type Querier interface {
 	CreateTender(ctx context.Context, arg CreateTenderParams) (sql.Result, error)
 	CreateUnit(ctx context.Context, arg CreateUnitParams) (sql.Result, error)
 	CreateUnitConversion(ctx context.Context, arg CreateUnitConversionParams) (sql.Result, error)
+	CreateUnitConversionRow(ctx context.Context, arg CreateUnitConversionRowParams) (sql.Result, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (sql.Result, error)
 	CreateValuation(ctx context.Context, arg CreateValuationParams) (sql.Result, error)
 	DeactivateUser(ctx context.Context, id uint64) error
@@ -459,6 +472,7 @@ type Querier interface {
 	DeleteSupplierInvoiceLines(ctx context.Context, arg DeleteSupplierInvoiceLinesParams) error
 	DeleteSupplierPaymentAccount(ctx context.Context, arg DeleteSupplierPaymentAccountParams) error
 	DeleteUnitConversion(ctx context.Context, arg DeleteUnitConversionParams) error
+	DeleteUnitConversionRow(ctx context.Context, arg DeleteUnitConversionRowParams) error
 	DeleteUser(ctx context.Context, id uint64) error
 	// 'ended' is a contract reaching its date or being renewed; 'terminated' follows the
 	// employee leaving and is written by the termination endpoint with the same reason,
@@ -680,6 +694,8 @@ type Querier interface {
 	// duplicate-issue warnings and remaining-qty checks.
 	GetIssueLineQtyIssued(ctx context.Context, arg GetIssueLineQtyIssuedParams) (interface{}, error)
 	GetItemStockSetting(ctx context.Context, arg GetItemStockSettingParams) (ItemStockSetting, error)
+	// Item stock settings (management) ------------------------------------------
+	GetItemStockSettingExact(ctx context.Context, arg GetItemStockSettingExactParams) (ItemStockSetting, error)
 	GetJournalByID(ctx context.Context, arg GetJournalByIDParams) (JournalEntry, error)
 	GetJournalByPublicID(ctx context.Context, arg GetJournalByPublicIDParams) (JournalEntry, error)
 	GetLatestApprovalRequestForEntity(ctx context.Context, arg GetLatestApprovalRequestForEntityParams) (ApprovalRequest, error)
@@ -791,9 +807,13 @@ type Querier interface {
 	GetStockIssueByPublicID(ctx context.Context, arg GetStockIssueByPublicIDParams) (StockIssue, error)
 	GetStockOnHand(ctx context.Context, arg GetStockOnHandParams) (interface{}, error)
 	GetStockReturnByPublicID(ctx context.Context, arg GetStockReturnByPublicIDParams) (StockReturn, error)
+	GetStockTransferByID(ctx context.Context, arg GetStockTransferByIDParams) (StockTransfer, error)
+	GetStockTransferByPublicID(ctx context.Context, arg GetStockTransferByPublicIDParams) (StockTransfer, error)
+	GetStocktakeByPublicID(ctx context.Context, arg GetStocktakeByPublicIDParams) (Stocktake, error)
 	GetStoreByID(ctx context.Context, arg GetStoreByIDParams) (Store, error)
 	GetStoreByPublicID(ctx context.Context, arg GetStoreByPublicIDParams) (Store, error)
 	GetStoreBySiteID(ctx context.Context, arg GetStoreBySiteIDParams) (Store, error)
+	GetStoreLocation(ctx context.Context, arg GetStoreLocationParams) (StoreLocation, error)
 	// The plan limits travel with the subscription so the desktop app can state them
 	// and the API can enforce them on upload without a second lookup (doc 10).
 	GetSubscriptionByCompany(ctx context.Context, companyID uint64) (GetSubscriptionByCompanyRow, error)
@@ -864,6 +884,7 @@ type Querier interface {
 	InsertGoodsReceiptLine(ctx context.Context, arg InsertGoodsReceiptLineParams) (sql.Result, error)
 	InsertGoodsReturnLine(ctx context.Context, arg InsertGoodsReturnLineParams) (sql.Result, error)
 	InsertHRSettings(ctx context.Context, arg InsertHRSettingsParams) error
+	InsertItemStockSetting(ctx context.Context, arg InsertItemStockSettingParams) (sql.Result, error)
 	InsertLeaveType(ctx context.Context, arg InsertLeaveTypeParams) (sql.Result, error)
 	InsertMaterialRequestLine(ctx context.Context, arg InsertMaterialRequestLineParams) (sql.Result, error)
 	InsertPayComponent(ctx context.Context, arg InsertPayComponentParams) (sql.Result, error)
@@ -1104,6 +1125,12 @@ type Querier interface {
 	// optionally narrowed to a project or site. Powers the HR site-attendance tab.
 	ListHRSiteAttendanceDay(ctx context.Context, arg ListHRSiteAttendanceDayParams) ([]ListHRSiteAttendanceDayRow, error)
 	// Item stock settings -------------------------------------------------------
+	// Every catalog item appears once per scope row: explicit settings rows plus
+	// items with no settings yet (defaults shown), so the UI can configure any
+	// item. store_id = 0 lists company-wide defaults (store_id IS NULL) plus
+	// per-store rows is handled by the caller's store filter semantics:
+	// store_id = 0 -> all rows; store_id = N -> defaults for the item OR rows
+	// for that store.
 	ListItemStockSettings(ctx context.Context, arg ListItemStockSettingsParams) ([]ListItemStockSettingsRow, error)
 	// Journals -------------------------------------------------------------------
 	ListJournalEntries(ctx context.Context, arg ListJournalEntriesParams) ([]ListJournalEntriesRow, error)
@@ -1199,6 +1226,8 @@ type Querier interface {
 	ListQuotationLinesForRfq(ctx context.Context, arg ListQuotationLinesForRfqParams) ([]QuotationLine, error)
 	ListQuotationsForRfq(ctx context.Context, arg ListQuotationsForRfqParams) ([]ListQuotationsForRfqRow, error)
 	ListRecurringPayComponents(ctx context.Context, arg ListRecurringPayComponentsParams) ([]ListRecurringPayComponentsRow, error)
+	// Reports --------------------------------------------------------------------
+	ListReorderItems(ctx context.Context, companyID uint64) ([]ListReorderItemsRow, error)
 	ListRfqLines(ctx context.Context, arg ListRfqLinesParams) ([]ListRfqLinesRow, error)
 	ListRfqSuppliers(ctx context.Context, arg ListRfqSuppliersParams) ([]ListRfqSuppliersRow, error)
 	ListRfqs(ctx context.Context, arg ListRfqsParams) ([]ListRfqsRow, error)
@@ -1228,12 +1257,13 @@ type Querier interface {
 	// Site staff assignments
 	ListSiteStaff(ctx context.Context, arg ListSiteStaffParams) ([]ListSiteStaffRow, error)
 	ListSiteStoreMovements(ctx context.Context, arg ListSiteStoreMovementsParams) ([]ListSiteStoreMovementsRow, error)
-	// Current stock per item per site: in minus out, grouped. Only positive
-	// balances are interesting, but zero-balance rows are kept so a fully issued
-	// item still shows its history of movement.
+	// Current stock per item per site: in minus out, grouped. Linked catalog items
+	// group by catalog id and show the catalog name/unit; free-text rows keep
+	// grouping by the typed text.
 	ListSiteStoreStock(ctx context.Context, arg ListSiteStoreStockParams) ([]ListSiteStoreStockRow, error)
 	// Stock balances ------------------------------------------------------------
 	ListStockBalances(ctx context.Context, arg ListStockBalancesParams) ([]ListStockBalancesRow, error)
+	ListStockBalancesForStore(ctx context.Context, arg ListStockBalancesForStoreParams) ([]ListStockBalancesForStoreRow, error)
 	ListStockIssueLines(ctx context.Context, arg ListStockIssueLinesParams) ([]ListStockIssueLinesRow, error)
 	// Stock issues --------------------------------------------------------------
 	ListStockIssues(ctx context.Context, arg ListStockIssuesParams) ([]ListStockIssuesRow, error)
@@ -1243,7 +1273,13 @@ type Querier interface {
 	ListStockReturnLines(ctx context.Context, arg ListStockReturnLinesParams) ([]ListStockReturnLinesRow, error)
 	// Stock returns -------------------------------------------------------------
 	ListStockReturns(ctx context.Context, arg ListStockReturnsParams) ([]ListStockReturnsRow, error)
+	ListStockTransferLines(ctx context.Context, arg ListStockTransferLinesParams) ([]ListStockTransferLinesRow, error)
+	ListStockTransfers(ctx context.Context, arg ListStockTransfersParams) ([]ListStockTransfersRow, error)
+	ListStockValuation(ctx context.Context, arg ListStockValuationParams) ([]ListStockValuationRow, error)
+	ListStocktakeLines(ctx context.Context, arg ListStocktakeLinesParams) ([]ListStocktakeLinesRow, error)
+	ListStocktakes(ctx context.Context, arg ListStocktakesParams) ([]ListStocktakesRow, error)
 	ListStoreLocations(ctx context.Context, arg ListStoreLocationsParams) ([]StoreLocation, error)
+	ListStoreLocationsForStore(ctx context.Context, arg ListStoreLocationsForStoreParams) ([]StoreLocation, error)
 	// Inventory (Phase 6): stores, stock settings, ledger, balances, issues,
 	// returns. The ledger is append-only; balances move in the same transaction.
 	// Stores -------------------------------------------------------------------
@@ -1278,6 +1314,8 @@ type Querier interface {
 	// placeholder inside INTERVAL.
 	ListUnattachedFiles(ctx context.Context, arg ListUnattachedFilesParams) ([]ListUnattachedFilesRow, error)
 	ListUnitConversions(ctx context.Context, arg ListUnitConversionsParams) ([]ItemUnitConversion, error)
+	// Unit conversions -----------------------------------------------------------
+	ListUnitConversionsDetail(ctx context.Context, arg ListUnitConversionsDetailParams) ([]ListUnitConversionsDetailRow, error)
 	// Phase 4A: units of measure and numbering series settings (doc 4.1, 4.2).
 	// The counters themselves stay in number_sequences (Phase 3), shared with the
 	// HR series; only the per-company prefix/format lives here.
@@ -1414,6 +1452,7 @@ type Querier interface {
 	SetRfqStatus(ctx context.Context, arg SetRfqStatusParams) error
 	SetSiteReportApproval(ctx context.Context, arg SetSiteReportApprovalParams) error
 	SetSiteRequestApproval(ctx context.Context, arg SetSiteRequestApprovalParams) error
+	SetStocktakeLineCounted(ctx context.Context, arg SetStocktakeLineCountedParams) error
 	SetSubscriptionCredit(ctx context.Context, arg SetSubscriptionCreditParams) error
 	SetSubscriptionPaymentGateway(ctx context.Context, arg SetSubscriptionPaymentGatewayParams) error
 	SetSupplierInvoiceApprovalRequest(ctx context.Context, arg SetSupplierInvoiceApprovalRequestParams) error
@@ -1515,6 +1554,7 @@ type Querier interface {
 	UpdateEmployeePayComponent(ctx context.Context, arg UpdateEmployeePayComponentParams) error
 	UpdateEmployeeSiteAssignmentRole(ctx context.Context, arg UpdateEmployeeSiteAssignmentRoleParams) error
 	UpdateHRSettings(ctx context.Context, arg UpdateHRSettingsParams) error
+	UpdateItemStockSetting(ctx context.Context, arg UpdateItemStockSettingParams) error
 	UpdateJournalEntryTotals(ctx context.Context, arg UpdateJournalEntryTotalsParams) error
 	UpdateLeaveType(ctx context.Context, arg UpdateLeaveTypeParams) error
 	UpdateMaterialRequestHeader(ctx context.Context, arg UpdateMaterialRequestHeaderParams) error
@@ -1549,6 +1589,13 @@ type Querier interface {
 	UpdateSiteRequestDraft(ctx context.Context, arg UpdateSiteRequestDraftParams) (sql.Result, error)
 	UpdateStockIssueStatus(ctx context.Context, arg UpdateStockIssueStatusParams) error
 	UpdateStockReturnStatus(ctx context.Context, arg UpdateStockReturnStatusParams) error
+	UpdateStockTransferCancelled(ctx context.Context, arg UpdateStockTransferCancelledParams) error
+	UpdateStockTransferDispatch(ctx context.Context, arg UpdateStockTransferDispatchParams) error
+	UpdateStockTransferLineReceived(ctx context.Context, arg UpdateStockTransferLineReceivedParams) error
+	UpdateStockTransferReceived(ctx context.Context, arg UpdateStockTransferReceivedParams) error
+	UpdateStocktakeCancelled(ctx context.Context, arg UpdateStocktakeCancelledParams) error
+	UpdateStocktakeCounted(ctx context.Context, arg UpdateStocktakeCountedParams) error
+	UpdateStocktakePosted(ctx context.Context, arg UpdateStocktakePostedParams) error
 	UpdateStore(ctx context.Context, arg UpdateStoreParams) error
 	UpdateSubscriptionPlan(ctx context.Context, arg UpdateSubscriptionPlanParams) error
 	UpdateSupplier(ctx context.Context, arg UpdateSupplierParams) error

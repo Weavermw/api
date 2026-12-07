@@ -45,14 +45,37 @@ DELETE FROM store_locations WHERE company_id = ? AND store_id = ? AND code = ?;
 -- Item stock settings -------------------------------------------------------
 
 -- name: ListItemStockSettings :many
-SELECT iss.*, ci.item_code AS item_code, ci.name AS item_name,
-       u.code AS unit_code
-FROM item_stock_settings iss
-JOIN catalog_items ci ON ci.company_id = iss.company_id AND ci.id = iss.catalog_item_id
-LEFT JOIN units_of_measure u ON u.company_id = iss.company_id AND u.id = ci.unit_id
-WHERE iss.company_id = sqlc.arg('company_id')
-  AND (sqlc.arg('store_id') = 0 OR iss.store_id = sqlc.arg('store_id'))
-ORDER BY ci.item_code;
+-- Every catalog item appears once per scope row: explicit settings rows plus
+-- items with no settings yet (defaults shown), so the UI can configure any
+-- item. store_id = 0 lists company-wide defaults (store_id IS NULL) plus
+-- per-store rows is handled by the caller's store filter semantics:
+-- store_id = 0 -> all rows; store_id = N -> defaults for the item OR rows
+-- for that store.
+SELECT ci.id AS catalog_item_id, ci.public_id AS item_public_id,
+       ci.item_code, ci.name AS item_name, ci.is_stocked AS item_is_stocked,
+       u.code AS unit_code,
+       iss.id AS setting_id, iss.store_id, s.public_id AS store_public_id,
+       s.store_code,
+       iss.reorder_level, iss.reorder_quantity, iss.max_level,
+       COALESCE(iss.is_stocked, ci.is_stocked) AS is_stocked,
+       COALESCE(iss.receipt_mode, 'stock') AS receipt_mode,
+       COALESCE(iss.is_controlled, 0) AS is_controlled,
+       COALESCE(iss.batch_tracked, 0) AS batch_tracked,
+       iss.shelf_life_days
+FROM catalog_items ci
+JOIN units_of_measure u ON u.company_id = ci.company_id AND u.id = ci.unit_id
+LEFT JOIN item_stock_settings iss
+  ON iss.company_id = ci.company_id AND iss.catalog_item_id = ci.id
+ AND (sqlc.arg('store_id') = 0 OR iss.store_id = sqlc.arg('store_id') OR iss.store_id IS NULL)
+LEFT JOIN stores s ON s.company_id = iss.company_id AND s.id = iss.store_id
+WHERE ci.company_id = sqlc.arg('company_id') AND ci.is_active = 1
+  AND (sqlc.arg('store_id') = 0 OR iss.store_id = sqlc.arg('store_id') OR iss.store_id IS NULL)
+GROUP BY ci.id, ci.public_id, ci.item_code, ci.name, ci.is_stocked, u.code,
+         iss.id, iss.store_id, s.public_id, s.store_code,
+         iss.reorder_level, iss.reorder_quantity, iss.max_level,
+         iss.is_stocked, iss.receipt_mode, iss.is_controlled, iss.batch_tracked,
+         iss.shelf_life_days
+ORDER BY ci.item_code, s.store_code;
 
 -- name: UpsertItemStockSetting :exec
 INSERT INTO item_stock_settings (company_id, catalog_item_id, store_id, reorder_level,
@@ -296,3 +319,219 @@ SELECT COUNT(*) FROM stock_returns sr
 WHERE sr.company_id = sqlc.arg('company_id')
   AND (sqlc.arg('status') = '' OR sr.status = sqlc.arg('status'))
   AND (sqlc.arg('project_id') = 0 OR sr.project_id = sqlc.arg('project_id'));
+
+-- Item stock settings (management) ------------------------------------------
+
+-- name: GetItemStockSettingExact :one
+SELECT * FROM item_stock_settings
+WHERE company_id = ? AND catalog_item_id = ? AND store_id <=> ?;
+
+-- name: InsertItemStockSetting :execresult
+INSERT INTO item_stock_settings (company_id, catalog_item_id, store_id, reorder_level,
+    reorder_quantity, max_level, is_stocked, receipt_mode, is_controlled,
+    valuation_method, batch_tracked, shelf_life_days)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'weighted_average', ?, ?);
+
+-- name: UpdateItemStockSetting :exec
+UPDATE item_stock_settings
+SET reorder_level = ?, reorder_quantity = ?, max_level = ?, is_stocked = ?,
+    receipt_mode = ?, is_controlled = ?, batch_tracked = ?, shelf_life_days = ?
+WHERE company_id = ? AND id = ?;
+
+-- Store locations ------------------------------------------------------------
+
+-- name: CreateStoreLocationNamed :execresult
+INSERT INTO store_locations (company_id, store_id, code, name) VALUES (?, ?, ?, ?);
+
+-- name: GetStoreLocation :one
+SELECT * FROM store_locations WHERE company_id = ? AND store_id = ? AND code = ?;
+
+-- name: ListStoreLocationsForStore :many
+SELECT id, company_id, store_id, code, name FROM store_locations
+WHERE company_id = ? AND store_id = ? ORDER BY code;
+
+-- Unit conversions -----------------------------------------------------------
+
+-- name: ListUnitConversionsDetail :many
+SELECT iuc.id, iuc.catalog_item_id, iuc.from_unit_id, iuc.to_unit_id, iuc.factor,
+       fu.code AS from_unit_code, tu.code AS to_unit_code
+FROM item_unit_conversions iuc
+JOIN units_of_measure fu ON fu.company_id = iuc.company_id AND fu.id = iuc.from_unit_id
+JOIN units_of_measure tu ON tu.company_id = iuc.company_id AND tu.id = iuc.to_unit_id
+WHERE iuc.company_id = ? AND iuc.catalog_item_id = ?;
+
+-- name: CreateUnitConversionRow :execresult
+INSERT INTO item_unit_conversions (company_id, catalog_item_id, from_unit_id, to_unit_id, factor)
+VALUES (?, ?, ?, ?, ?);
+
+-- name: DeleteUnitConversionRow :exec
+DELETE FROM item_unit_conversions
+WHERE company_id = ? AND catalog_item_id = ? AND from_unit_id = ? AND to_unit_id = ?;
+
+-- Batches (manual entry for batch-tracked items) ------------------------------
+
+-- name: CreateBatchRow :execresult
+INSERT INTO batches (company_id, catalog_item_id, batch_code, expiry_date)
+VALUES (?, ?, ?, ?);
+
+-- Reports --------------------------------------------------------------------
+
+-- name: ListReorderItems :many
+SELECT sb.store_id, sb.catalog_item_id, sb.qty_on_hand,
+       s.store_code, s.name AS store_name,
+       ci.item_code, ci.name AS item_name, u.code AS unit_code,
+       iss.reorder_level, iss.reorder_quantity
+FROM stock_balances sb
+JOIN stores s ON s.company_id = sb.company_id AND s.id = sb.store_id
+JOIN catalog_items ci ON ci.company_id = sb.company_id AND ci.id = sb.catalog_item_id
+LEFT JOIN units_of_measure u ON u.company_id = sb.company_id AND u.id = ci.unit_id
+JOIN item_stock_settings iss
+  ON iss.company_id = sb.company_id AND iss.catalog_item_id = sb.catalog_item_id
+ AND (iss.store_id = sb.store_id OR iss.store_id IS NULL)
+WHERE sb.company_id = sqlc.arg('company_id')
+  AND iss.reorder_level IS NOT NULL
+  AND sb.qty_on_hand <= iss.reorder_level
+ORDER BY s.store_code, ci.item_code;
+
+-- name: ListStockValuation :many
+SELECT sb.store_id, s.store_code, s.name AS store_name,
+       CAST(SUM(sb.qty_on_hand) AS CHAR) AS qty_on_hand,
+       CAST(SUM(sb.stock_value) AS CHAR) AS stock_value,
+       COUNT(*) AS line_count
+FROM stock_balances sb
+JOIN stores s ON s.company_id = sb.company_id AND s.id = sb.store_id
+WHERE sb.company_id = sqlc.arg('company_id')
+  AND (sqlc.arg('store_id') = 0 OR sb.store_id = sqlc.arg('store_id'))
+GROUP BY sb.store_id, s.store_code, s.name
+ORDER BY s.store_code;
+
+-- Stock transfers ------------------------------------------------------------
+
+-- name: CreateStockTransfer :execresult
+INSERT INTO stock_transfers (public_id, company_id, transfer_number, from_store_id,
+    to_store_id, status, transfer_date, notes)
+VALUES (?, ?, ?, ?, ?, 'draft', ?, ?);
+
+-- name: GetStockTransferByPublicID :one
+SELECT * FROM stock_transfers WHERE company_id = ? AND public_id = ?;
+
+-- name: GetStockTransferByID :one
+SELECT * FROM stock_transfers WHERE company_id = ? AND id = ?;
+
+-- name: ListStockTransfers :many
+SELECT st.*, fs.store_code AS from_store_code, fs.name AS from_store_name,
+       ts.store_code AS to_store_code, ts.name AS to_store_name,
+       CONCAT(ud.first_name, ' ', ud.last_name) AS dispatched_by_name,
+       CONCAT(ur.first_name, ' ', ur.last_name) AS received_by_name,
+       (SELECT COUNT(*) FROM stock_transfer_lines stl WHERE stl.transfer_id = st.id) AS line_count
+FROM stock_transfers st
+JOIN stores fs ON fs.company_id = st.company_id AND fs.id = st.from_store_id
+JOIN stores ts ON ts.company_id = st.company_id AND ts.id = st.to_store_id
+LEFT JOIN users ud ON ud.id = st.dispatched_by_user_id
+LEFT JOIN users ur ON ur.id = st.received_by_user_id
+WHERE st.company_id = sqlc.arg('company_id')
+  AND (sqlc.arg('status') = '' OR st.status = sqlc.arg('status'))
+ORDER BY st.created_at DESC
+LIMIT ? OFFSET ?;
+
+-- name: CountStockTransfers :one
+SELECT COUNT(*) FROM stock_transfers st
+WHERE st.company_id = sqlc.arg('company_id')
+  AND (sqlc.arg('status') = '' OR st.status = sqlc.arg('status'));
+
+-- name: UpdateStockTransferDispatch :exec
+UPDATE stock_transfers
+SET status = 'in_transit', dispatched_at = CURRENT_TIMESTAMP(6),
+    dispatched_by_user_id = ?
+WHERE company_id = ? AND id = ? AND status = 'draft';
+
+-- name: UpdateStockTransferReceived :exec
+UPDATE stock_transfers
+SET status = 'received', received_at = CURRENT_TIMESTAMP(6),
+    received_by_user_id = ?, updated_at = CURRENT_TIMESTAMP(6)
+WHERE company_id = ? AND id = ? AND status = 'in_transit';
+
+-- name: UpdateStockTransferCancelled :exec
+UPDATE stock_transfers SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP(6)
+WHERE company_id = ? AND id = ? AND status = 'draft';
+
+-- name: AddStockTransferLine :execresult
+INSERT INTO stock_transfer_lines (company_id, transfer_id, catalog_item_id,
+    quantity, unit_id, note)
+VALUES (?, ?, ?, ?, ?, ?);
+
+-- name: ListStockTransferLines :many
+SELECT stl.*, ci.item_code AS item_code, ci.name AS item_name, u.code AS unit_code
+FROM stock_transfer_lines stl
+JOIN catalog_items ci ON ci.company_id = stl.company_id AND ci.id = stl.catalog_item_id
+JOIN units_of_measure u ON u.company_id = stl.company_id AND u.id = stl.unit_id
+WHERE stl.company_id = ? AND stl.transfer_id = ?;
+
+-- name: UpdateStockTransferLineReceived :exec
+UPDATE stock_transfer_lines SET qty_received = ?
+WHERE company_id = ? AND id = ?;
+
+-- Stocktakes -----------------------------------------------------------------
+
+-- name: CreateStocktake :execresult
+INSERT INTO stocktakes (public_id, company_id, stocktake_number, store_id,
+    status, planned_date, notes, created_at)
+VALUES (?, ?, ?, ?, 'draft', ?, ?, CURRENT_TIMESTAMP(6));
+
+-- name: GetStocktakeByPublicID :one
+SELECT * FROM stocktakes WHERE company_id = ? AND public_id = ?;
+
+-- name: ListStocktakes :many
+SELECT st.*, s.store_code, s.name AS store_name,
+       CONCAT(uc.first_name, ' ', uc.last_name) AS counted_by_name
+FROM stocktakes st
+JOIN stores s ON s.company_id = st.company_id AND s.id = st.store_id
+LEFT JOIN users uc ON uc.id = st.counted_by_user_id
+WHERE st.company_id = sqlc.arg('company_id')
+  AND (sqlc.arg('status') = '' OR st.status = sqlc.arg('status'))
+ORDER BY st.created_at DESC
+LIMIT ? OFFSET ?;
+
+-- name: CountStocktakes :one
+SELECT COUNT(*) FROM stocktakes st
+WHERE st.company_id = sqlc.arg('company_id')
+  AND (sqlc.arg('status') = '' OR st.status = sqlc.arg('status'));
+
+-- name: UpdateStocktakeCounted :exec
+UPDATE stocktakes
+SET status = 'counted', counted_at = CURRENT_TIMESTAMP(6), counted_by_user_id = ?
+WHERE company_id = ? AND id = ? AND status = 'draft';
+
+-- name: UpdateStocktakePosted :exec
+UPDATE stocktakes
+SET status = 'posted', posted_at = CURRENT_TIMESTAMP(6), posted_by_user_id = ?
+WHERE company_id = ? AND id = ? AND status = 'counted';
+
+-- name: UpdateStocktakeCancelled :exec
+UPDATE stocktakes SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP(6)
+WHERE company_id = ? AND id = ? AND status IN ('draft','counted');
+
+-- name: AddStocktakeLine :execresult
+INSERT INTO stocktake_lines (company_id, stocktake_id, catalog_item_id, unit_id, system_qty)
+VALUES (?, ?, ?, ?, ?);
+
+-- name: ListStocktakeLines :many
+SELECT stl.*, ci.item_code AS item_code, ci.name AS item_name, u.code AS unit_code,
+       ci.public_id AS item_public_id
+FROM stocktake_lines stl
+JOIN catalog_items ci ON ci.company_id = stl.company_id AND ci.id = stl.catalog_item_id
+JOIN units_of_measure u ON u.company_id = stl.company_id AND u.id = stl.unit_id
+WHERE stl.company_id = ? AND stl.stocktake_id = ?
+ORDER BY ci.item_code;
+
+-- name: SetStocktakeLineCounted :exec
+UPDATE stocktake_lines SET counted_qty = ?
+WHERE company_id = ? AND stocktake_id = ? AND catalog_item_id = ?;
+
+-- name: ListStockBalancesForStore :many
+SELECT sb.catalog_item_id, CAST(SUM(sb.qty_on_hand) AS CHAR) AS qty_on_hand,
+       ci.unit_id
+FROM stock_balances sb
+JOIN catalog_items ci ON ci.company_id = sb.company_id AND ci.id = sb.catalog_item_id
+WHERE sb.company_id = ? AND sb.store_id = ?
+GROUP BY sb.catalog_item_id, ci.unit_id;

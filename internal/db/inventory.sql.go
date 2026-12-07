@@ -77,6 +77,55 @@ func (q *Queries) AddStockReturnLine(ctx context.Context, arg AddStockReturnLine
 	)
 }
 
+const addStockTransferLine = `-- name: AddStockTransferLine :execresult
+INSERT INTO stock_transfer_lines (company_id, transfer_id, catalog_item_id,
+    quantity, unit_id, note)
+VALUES (?, ?, ?, ?, ?, ?)
+`
+
+type AddStockTransferLineParams struct {
+	CompanyID     uint64         `json:"company_id"`
+	TransferID    uint64         `json:"transfer_id"`
+	CatalogItemID uint64         `json:"catalog_item_id"`
+	Quantity      string         `json:"quantity"`
+	UnitID        uint64         `json:"unit_id"`
+	Note          sql.NullString `json:"note"`
+}
+
+func (q *Queries) AddStockTransferLine(ctx context.Context, arg AddStockTransferLineParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, addStockTransferLine,
+		arg.CompanyID,
+		arg.TransferID,
+		arg.CatalogItemID,
+		arg.Quantity,
+		arg.UnitID,
+		arg.Note,
+	)
+}
+
+const addStocktakeLine = `-- name: AddStocktakeLine :execresult
+INSERT INTO stocktake_lines (company_id, stocktake_id, catalog_item_id, unit_id, system_qty)
+VALUES (?, ?, ?, ?, ?)
+`
+
+type AddStocktakeLineParams struct {
+	CompanyID     uint64 `json:"company_id"`
+	StocktakeID   uint64 `json:"stocktake_id"`
+	CatalogItemID uint64 `json:"catalog_item_id"`
+	UnitID        uint64 `json:"unit_id"`
+	SystemQty     string `json:"system_qty"`
+}
+
+func (q *Queries) AddStocktakeLine(ctx context.Context, arg AddStocktakeLineParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, addStocktakeLine,
+		arg.CompanyID,
+		arg.StocktakeID,
+		arg.CatalogItemID,
+		arg.UnitID,
+		arg.SystemQty,
+	)
+}
+
 const countStockIssues = `-- name: CountStockIssues :one
 SELECT COUNT(*) FROM stock_issues si
 WHERE si.company_id = ?
@@ -163,6 +212,42 @@ func (q *Queries) CountStockReturns(ctx context.Context, arg CountStockReturnsPa
 	return count, err
 }
 
+const countStockTransfers = `-- name: CountStockTransfers :one
+SELECT COUNT(*) FROM stock_transfers st
+WHERE st.company_id = ?
+  AND (? = '' OR st.status = ?)
+`
+
+type CountStockTransfersParams struct {
+	CompanyID uint64 `json:"company_id"`
+	Status    string `json:"status"`
+}
+
+func (q *Queries) CountStockTransfers(ctx context.Context, arg CountStockTransfersParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countStockTransfers, arg.CompanyID, arg.Status, arg.Status)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countStocktakes = `-- name: CountStocktakes :one
+SELECT COUNT(*) FROM stocktakes st
+WHERE st.company_id = ?
+  AND (? = '' OR st.status = ?)
+`
+
+type CountStocktakesParams struct {
+	CompanyID uint64 `json:"company_id"`
+	Status    string `json:"status"`
+}
+
+func (q *Queries) CountStocktakes(ctx context.Context, arg CountStocktakesParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countStocktakes, arg.CompanyID, arg.Status, arg.Status)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createBatch = `-- name: CreateBatch :execresult
 INSERT INTO batches (company_id, catalog_item_id, batch_code, expiry_date, supplier_id, grn_line_id)
 VALUES (?, ?, ?, ?, ?, ?)
@@ -185,6 +270,29 @@ func (q *Queries) CreateBatch(ctx context.Context, arg CreateBatchParams) (sql.R
 		arg.ExpiryDate,
 		arg.SupplierID,
 		arg.GrnLineID,
+	)
+}
+
+const createBatchRow = `-- name: CreateBatchRow :execresult
+
+INSERT INTO batches (company_id, catalog_item_id, batch_code, expiry_date)
+VALUES (?, ?, ?, ?)
+`
+
+type CreateBatchRowParams struct {
+	CompanyID     uint64       `json:"company_id"`
+	CatalogItemID uint64       `json:"catalog_item_id"`
+	BatchCode     string       `json:"batch_code"`
+	ExpiryDate    sql.NullTime `json:"expiry_date"`
+}
+
+// Batches (manual entry for batch-tracked items) ------------------------------
+func (q *Queries) CreateBatchRow(ctx context.Context, arg CreateBatchRowParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, createBatchRow,
+		arg.CompanyID,
+		arg.CatalogItemID,
+		arg.BatchCode,
+		arg.ExpiryDate,
 	)
 }
 
@@ -267,6 +375,64 @@ func (q *Queries) CreateStockReturn(ctx context.Context, arg CreateStockReturnPa
 	)
 }
 
+const createStockTransfer = `-- name: CreateStockTransfer :execresult
+
+INSERT INTO stock_transfers (public_id, company_id, transfer_number, from_store_id,
+    to_store_id, status, transfer_date, notes)
+VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)
+`
+
+type CreateStockTransferParams struct {
+	PublicID       []byte         `json:"public_id"`
+	CompanyID      uint64         `json:"company_id"`
+	TransferNumber string         `json:"transfer_number"`
+	FromStoreID    uint64         `json:"from_store_id"`
+	ToStoreID      uint64         `json:"to_store_id"`
+	TransferDate   time.Time      `json:"transfer_date"`
+	Notes          sql.NullString `json:"notes"`
+}
+
+// Stock transfers ------------------------------------------------------------
+func (q *Queries) CreateStockTransfer(ctx context.Context, arg CreateStockTransferParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, createStockTransfer,
+		arg.PublicID,
+		arg.CompanyID,
+		arg.TransferNumber,
+		arg.FromStoreID,
+		arg.ToStoreID,
+		arg.TransferDate,
+		arg.Notes,
+	)
+}
+
+const createStocktake = `-- name: CreateStocktake :execresult
+
+INSERT INTO stocktakes (public_id, company_id, stocktake_number, store_id,
+    status, planned_date, notes, created_at)
+VALUES (?, ?, ?, ?, 'draft', ?, ?, CURRENT_TIMESTAMP(6))
+`
+
+type CreateStocktakeParams struct {
+	PublicID        []byte         `json:"public_id"`
+	CompanyID       uint64         `json:"company_id"`
+	StocktakeNumber string         `json:"stocktake_number"`
+	StoreID         uint64         `json:"store_id"`
+	PlannedDate     time.Time      `json:"planned_date"`
+	Notes           sql.NullString `json:"notes"`
+}
+
+// Stocktakes -----------------------------------------------------------------
+func (q *Queries) CreateStocktake(ctx context.Context, arg CreateStocktakeParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, createStocktake,
+		arg.PublicID,
+		arg.CompanyID,
+		arg.StocktakeNumber,
+		arg.StoreID,
+		arg.PlannedDate,
+		arg.Notes,
+	)
+}
+
 const createStore = `-- name: CreateStore :execresult
 INSERT INTO stores (public_id, company_id, store_code, name, store_type, project_id,
                     site_id, custodian_user_id, custodian_employee_id, address, status)
@@ -323,6 +489,28 @@ func (q *Queries) CreateStoreLocation(ctx context.Context, arg CreateStoreLocati
 	)
 }
 
+const createStoreLocationNamed = `-- name: CreateStoreLocationNamed :execresult
+
+INSERT INTO store_locations (company_id, store_id, code, name) VALUES (?, ?, ?, ?)
+`
+
+type CreateStoreLocationNamedParams struct {
+	CompanyID uint64 `json:"company_id"`
+	StoreID   uint64 `json:"store_id"`
+	Code      string `json:"code"`
+	Name      string `json:"name"`
+}
+
+// Store locations ------------------------------------------------------------
+func (q *Queries) CreateStoreLocationNamed(ctx context.Context, arg CreateStoreLocationNamedParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, createStoreLocationNamed,
+		arg.CompanyID,
+		arg.StoreID,
+		arg.Code,
+		arg.Name,
+	)
+}
+
 const createUnitConversion = `-- name: CreateUnitConversion :execresult
 INSERT INTO item_unit_conversions (company_id, catalog_item_id, from_unit_id, to_unit_id, factor)
 VALUES (?, ?, ?, ?, ?)
@@ -338,6 +526,29 @@ type CreateUnitConversionParams struct {
 
 func (q *Queries) CreateUnitConversion(ctx context.Context, arg CreateUnitConversionParams) (sql.Result, error) {
 	return q.db.ExecContext(ctx, createUnitConversion,
+		arg.CompanyID,
+		arg.CatalogItemID,
+		arg.FromUnitID,
+		arg.ToUnitID,
+		arg.Factor,
+	)
+}
+
+const createUnitConversionRow = `-- name: CreateUnitConversionRow :execresult
+INSERT INTO item_unit_conversions (company_id, catalog_item_id, from_unit_id, to_unit_id, factor)
+VALUES (?, ?, ?, ?, ?)
+`
+
+type CreateUnitConversionRowParams struct {
+	CompanyID     uint64 `json:"company_id"`
+	CatalogItemID uint64 `json:"catalog_item_id"`
+	FromUnitID    uint64 `json:"from_unit_id"`
+	ToUnitID      uint64 `json:"to_unit_id"`
+	Factor        string `json:"factor"`
+}
+
+func (q *Queries) CreateUnitConversionRow(ctx context.Context, arg CreateUnitConversionRowParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, createUnitConversionRow,
 		arg.CompanyID,
 		arg.CatalogItemID,
 		arg.FromUnitID,
@@ -389,6 +600,28 @@ type DeleteUnitConversionParams struct {
 
 func (q *Queries) DeleteUnitConversion(ctx context.Context, arg DeleteUnitConversionParams) error {
 	_, err := q.db.ExecContext(ctx, deleteUnitConversion,
+		arg.CompanyID,
+		arg.CatalogItemID,
+		arg.FromUnitID,
+		arg.ToUnitID,
+	)
+	return err
+}
+
+const deleteUnitConversionRow = `-- name: DeleteUnitConversionRow :exec
+DELETE FROM item_unit_conversions
+WHERE company_id = ? AND catalog_item_id = ? AND from_unit_id = ? AND to_unit_id = ?
+`
+
+type DeleteUnitConversionRowParams struct {
+	CompanyID     uint64 `json:"company_id"`
+	CatalogItemID uint64 `json:"catalog_item_id"`
+	FromUnitID    uint64 `json:"from_unit_id"`
+	ToUnitID      uint64 `json:"to_unit_id"`
+}
+
+func (q *Queries) DeleteUnitConversionRow(ctx context.Context, arg DeleteUnitConversionRowParams) error {
+	_, err := q.db.ExecContext(ctx, deleteUnitConversionRow,
 		arg.CompanyID,
 		arg.CatalogItemID,
 		arg.FromUnitID,
@@ -526,6 +759,42 @@ type GetItemStockSettingParams struct {
 
 func (q *Queries) GetItemStockSetting(ctx context.Context, arg GetItemStockSettingParams) (ItemStockSetting, error) {
 	row := q.db.QueryRowContext(ctx, getItemStockSetting, arg.CompanyID, arg.CatalogItemID, arg.StoreID)
+	var i ItemStockSetting
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.CatalogItemID,
+		&i.StoreID,
+		&i.ReorderLevel,
+		&i.ReorderQuantity,
+		&i.MaxLevel,
+		&i.IsStocked,
+		&i.ReceiptMode,
+		&i.IsControlled,
+		&i.ValuationMethod,
+		&i.BatchTracked,
+		&i.ShelfLifeDays,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getItemStockSettingExact = `-- name: GetItemStockSettingExact :one
+
+SELECT id, company_id, catalog_item_id, store_id, reorder_level, reorder_quantity, max_level, is_stocked, receipt_mode, is_controlled, valuation_method, batch_tracked, shelf_life_days, created_at, updated_at FROM item_stock_settings
+WHERE company_id = ? AND catalog_item_id = ? AND store_id <=> ?
+`
+
+type GetItemStockSettingExactParams struct {
+	CompanyID     uint64        `json:"company_id"`
+	CatalogItemID uint64        `json:"catalog_item_id"`
+	StoreID       sql.NullInt64 `json:"store_id"`
+}
+
+// Item stock settings (management) ------------------------------------------
+func (q *Queries) GetItemStockSettingExact(ctx context.Context, arg GetItemStockSettingExactParams) (ItemStockSetting, error) {
+	row := q.db.QueryRowContext(ctx, getItemStockSettingExact, arg.CompanyID, arg.CatalogItemID, arg.StoreID)
 	var i ItemStockSetting
 	err := row.Scan(
 		&i.ID,
@@ -706,6 +975,101 @@ func (q *Queries) GetStockReturnByPublicID(ctx context.Context, arg GetStockRetu
 	return i, err
 }
 
+const getStockTransferByID = `-- name: GetStockTransferByID :one
+SELECT id, public_id, company_id, transfer_number, from_store_id, to_store_id, status, transfer_date, dispatched_at, received_at, dispatched_by_user_id, received_by_user_id, notes, created_at, updated_at FROM stock_transfers WHERE company_id = ? AND id = ?
+`
+
+type GetStockTransferByIDParams struct {
+	CompanyID uint64 `json:"company_id"`
+	ID        uint64 `json:"id"`
+}
+
+func (q *Queries) GetStockTransferByID(ctx context.Context, arg GetStockTransferByIDParams) (StockTransfer, error) {
+	row := q.db.QueryRowContext(ctx, getStockTransferByID, arg.CompanyID, arg.ID)
+	var i StockTransfer
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CompanyID,
+		&i.TransferNumber,
+		&i.FromStoreID,
+		&i.ToStoreID,
+		&i.Status,
+		&i.TransferDate,
+		&i.DispatchedAt,
+		&i.ReceivedAt,
+		&i.DispatchedByUserID,
+		&i.ReceivedByUserID,
+		&i.Notes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getStockTransferByPublicID = `-- name: GetStockTransferByPublicID :one
+SELECT id, public_id, company_id, transfer_number, from_store_id, to_store_id, status, transfer_date, dispatched_at, received_at, dispatched_by_user_id, received_by_user_id, notes, created_at, updated_at FROM stock_transfers WHERE company_id = ? AND public_id = ?
+`
+
+type GetStockTransferByPublicIDParams struct {
+	CompanyID uint64 `json:"company_id"`
+	PublicID  []byte `json:"public_id"`
+}
+
+func (q *Queries) GetStockTransferByPublicID(ctx context.Context, arg GetStockTransferByPublicIDParams) (StockTransfer, error) {
+	row := q.db.QueryRowContext(ctx, getStockTransferByPublicID, arg.CompanyID, arg.PublicID)
+	var i StockTransfer
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CompanyID,
+		&i.TransferNumber,
+		&i.FromStoreID,
+		&i.ToStoreID,
+		&i.Status,
+		&i.TransferDate,
+		&i.DispatchedAt,
+		&i.ReceivedAt,
+		&i.DispatchedByUserID,
+		&i.ReceivedByUserID,
+		&i.Notes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getStocktakeByPublicID = `-- name: GetStocktakeByPublicID :one
+SELECT id, public_id, company_id, stocktake_number, store_id, status, planned_date, counted_at, posted_at, counted_by_user_id, posted_by_user_id, notes, created_at, updated_at FROM stocktakes WHERE company_id = ? AND public_id = ?
+`
+
+type GetStocktakeByPublicIDParams struct {
+	CompanyID uint64 `json:"company_id"`
+	PublicID  []byte `json:"public_id"`
+}
+
+func (q *Queries) GetStocktakeByPublicID(ctx context.Context, arg GetStocktakeByPublicIDParams) (Stocktake, error) {
+	row := q.db.QueryRowContext(ctx, getStocktakeByPublicID, arg.CompanyID, arg.PublicID)
+	var i Stocktake
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CompanyID,
+		&i.StocktakeNumber,
+		&i.StoreID,
+		&i.Status,
+		&i.PlannedDate,
+		&i.CountedAt,
+		&i.PostedAt,
+		&i.CountedByUserID,
+		&i.PostedByUserID,
+		&i.Notes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getStoreByID = `-- name: GetStoreByID :one
 SELECT id, public_id, company_id, store_code, name, store_type, project_id, site_id, custodian_user_id, custodian_employee_id, address, status, created_at, updated_at FROM stores WHERE company_id = ? AND id = ?
 `
@@ -799,6 +1163,66 @@ func (q *Queries) GetStoreBySiteID(ctx context.Context, arg GetStoreBySiteIDPara
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getStoreLocation = `-- name: GetStoreLocation :one
+SELECT id, company_id, store_id, code, name FROM store_locations WHERE company_id = ? AND store_id = ? AND code = ?
+`
+
+type GetStoreLocationParams struct {
+	CompanyID uint64 `json:"company_id"`
+	StoreID   uint64 `json:"store_id"`
+	Code      string `json:"code"`
+}
+
+func (q *Queries) GetStoreLocation(ctx context.Context, arg GetStoreLocationParams) (StoreLocation, error) {
+	row := q.db.QueryRowContext(ctx, getStoreLocation, arg.CompanyID, arg.StoreID, arg.Code)
+	var i StoreLocation
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.StoreID,
+		&i.Code,
+		&i.Name,
+	)
+	return i, err
+}
+
+const insertItemStockSetting = `-- name: InsertItemStockSetting :execresult
+INSERT INTO item_stock_settings (company_id, catalog_item_id, store_id, reorder_level,
+    reorder_quantity, max_level, is_stocked, receipt_mode, is_controlled,
+    valuation_method, batch_tracked, shelf_life_days)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'weighted_average', ?, ?)
+`
+
+type InsertItemStockSettingParams struct {
+	CompanyID       uint64         `json:"company_id"`
+	CatalogItemID   uint64         `json:"catalog_item_id"`
+	StoreID         sql.NullInt64  `json:"store_id"`
+	ReorderLevel    sql.NullString `json:"reorder_level"`
+	ReorderQuantity sql.NullString `json:"reorder_quantity"`
+	MaxLevel        sql.NullString `json:"max_level"`
+	IsStocked       bool           `json:"is_stocked"`
+	ReceiptMode     string         `json:"receipt_mode"`
+	IsControlled    bool           `json:"is_controlled"`
+	BatchTracked    bool           `json:"batch_tracked"`
+	ShelfLifeDays   sql.NullInt32  `json:"shelf_life_days"`
+}
+
+func (q *Queries) InsertItemStockSetting(ctx context.Context, arg InsertItemStockSettingParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, insertItemStockSetting,
+		arg.CompanyID,
+		arg.CatalogItemID,
+		arg.StoreID,
+		arg.ReorderLevel,
+		arg.ReorderQuantity,
+		arg.MaxLevel,
+		arg.IsStocked,
+		arg.ReceiptMode,
+		arg.IsControlled,
+		arg.BatchTracked,
+		arg.ShelfLifeDays,
+	)
 }
 
 const insertStockLedger = `-- name: InsertStockLedger :execresult
@@ -926,45 +1350,74 @@ func (q *Queries) ListBatches(ctx context.Context, arg ListBatchesParams) ([]Lis
 
 const listItemStockSettings = `-- name: ListItemStockSettings :many
 
-SELECT iss.id, iss.company_id, iss.catalog_item_id, iss.store_id, iss.reorder_level, iss.reorder_quantity, iss.max_level, iss.is_stocked, iss.receipt_mode, iss.is_controlled, iss.valuation_method, iss.batch_tracked, iss.shelf_life_days, iss.created_at, iss.updated_at, ci.item_code AS item_code, ci.name AS item_name,
-       u.code AS unit_code
-FROM item_stock_settings iss
-JOIN catalog_items ci ON ci.company_id = iss.company_id AND ci.id = iss.catalog_item_id
-LEFT JOIN units_of_measure u ON u.company_id = iss.company_id AND u.id = ci.unit_id
-WHERE iss.company_id = ?
-  AND (? = 0 OR iss.store_id = ?)
-ORDER BY ci.item_code
+SELECT ci.id AS catalog_item_id, ci.public_id AS item_public_id,
+       ci.item_code, ci.name AS item_name, ci.is_stocked AS item_is_stocked,
+       u.code AS unit_code,
+       iss.id AS setting_id, iss.store_id, s.public_id AS store_public_id,
+       s.store_code,
+       iss.reorder_level, iss.reorder_quantity, iss.max_level,
+       COALESCE(iss.is_stocked, ci.is_stocked) AS is_stocked,
+       COALESCE(iss.receipt_mode, 'stock') AS receipt_mode,
+       COALESCE(iss.is_controlled, 0) AS is_controlled,
+       COALESCE(iss.batch_tracked, 0) AS batch_tracked,
+       iss.shelf_life_days
+FROM catalog_items ci
+JOIN units_of_measure u ON u.company_id = ci.company_id AND u.id = ci.unit_id
+LEFT JOIN item_stock_settings iss
+  ON iss.company_id = ci.company_id AND iss.catalog_item_id = ci.id
+ AND (? = 0 OR iss.store_id = ? OR iss.store_id IS NULL)
+LEFT JOIN stores s ON s.company_id = iss.company_id AND s.id = iss.store_id
+WHERE ci.company_id = ? AND ci.is_active = 1
+  AND (? = 0 OR iss.store_id = ? OR iss.store_id IS NULL)
+GROUP BY ci.id, ci.public_id, ci.item_code, ci.name, ci.is_stocked, u.code,
+         iss.id, iss.store_id, s.public_id, s.store_code,
+         iss.reorder_level, iss.reorder_quantity, iss.max_level,
+         iss.is_stocked, iss.receipt_mode, iss.is_controlled, iss.batch_tracked,
+         iss.shelf_life_days
+ORDER BY ci.item_code, s.store_code
 `
 
 type ListItemStockSettingsParams struct {
-	CompanyID uint64        `json:"company_id"`
 	StoreID   sql.NullInt64 `json:"store_id"`
+	CompanyID uint64        `json:"company_id"`
 }
 
 type ListItemStockSettingsRow struct {
-	ID              uint64         `json:"id"`
-	CompanyID       uint64         `json:"company_id"`
 	CatalogItemID   uint64         `json:"catalog_item_id"`
+	ItemPublicID    []byte         `json:"item_public_id"`
+	ItemCode        string         `json:"item_code"`
+	ItemName        string         `json:"item_name"`
+	ItemIsStocked   bool           `json:"item_is_stocked"`
+	UnitCode        string         `json:"unit_code"`
+	SettingID       sql.NullInt64  `json:"setting_id"`
 	StoreID         sql.NullInt64  `json:"store_id"`
+	StorePublicID   sql.NullString `json:"store_public_id"`
+	StoreCode       sql.NullString `json:"store_code"`
 	ReorderLevel    sql.NullString `json:"reorder_level"`
 	ReorderQuantity sql.NullString `json:"reorder_quantity"`
 	MaxLevel        sql.NullString `json:"max_level"`
 	IsStocked       bool           `json:"is_stocked"`
 	ReceiptMode     string         `json:"receipt_mode"`
 	IsControlled    bool           `json:"is_controlled"`
-	ValuationMethod string         `json:"valuation_method"`
 	BatchTracked    bool           `json:"batch_tracked"`
 	ShelfLifeDays   sql.NullInt32  `json:"shelf_life_days"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
-	ItemCode        string         `json:"item_code"`
-	ItemName        string         `json:"item_name"`
-	UnitCode        sql.NullString `json:"unit_code"`
 }
 
 // Item stock settings -------------------------------------------------------
+// Every catalog item appears once per scope row: explicit settings rows plus
+// items with no settings yet (defaults shown), so the UI can configure any
+// item. store_id = 0 lists company-wide defaults (store_id IS NULL) plus
+// per-store rows is handled by the caller's store filter semantics:
+// store_id = 0 -> all rows; store_id = N -> defaults for the item OR rows
+// for that store.
 func (q *Queries) ListItemStockSettings(ctx context.Context, arg ListItemStockSettingsParams) ([]ListItemStockSettingsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listItemStockSettings, arg.CompanyID, arg.StoreID, arg.StoreID)
+	rows, err := q.db.QueryContext(ctx, listItemStockSettings,
+		arg.StoreID,
+		arg.StoreID,
+		arg.CompanyID,
+		arg.StoreID,
+		arg.StoreID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -973,24 +1426,91 @@ func (q *Queries) ListItemStockSettings(ctx context.Context, arg ListItemStockSe
 	for rows.Next() {
 		var i ListItemStockSettingsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
 			&i.CatalogItemID,
+			&i.ItemPublicID,
+			&i.ItemCode,
+			&i.ItemName,
+			&i.ItemIsStocked,
+			&i.UnitCode,
+			&i.SettingID,
 			&i.StoreID,
+			&i.StorePublicID,
+			&i.StoreCode,
 			&i.ReorderLevel,
 			&i.ReorderQuantity,
 			&i.MaxLevel,
 			&i.IsStocked,
 			&i.ReceiptMode,
 			&i.IsControlled,
-			&i.ValuationMethod,
 			&i.BatchTracked,
 			&i.ShelfLifeDays,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReorderItems = `-- name: ListReorderItems :many
+
+SELECT sb.store_id, sb.catalog_item_id, sb.qty_on_hand,
+       s.store_code, s.name AS store_name,
+       ci.item_code, ci.name AS item_name, u.code AS unit_code,
+       iss.reorder_level, iss.reorder_quantity
+FROM stock_balances sb
+JOIN stores s ON s.company_id = sb.company_id AND s.id = sb.store_id
+JOIN catalog_items ci ON ci.company_id = sb.company_id AND ci.id = sb.catalog_item_id
+LEFT JOIN units_of_measure u ON u.company_id = sb.company_id AND u.id = ci.unit_id
+JOIN item_stock_settings iss
+  ON iss.company_id = sb.company_id AND iss.catalog_item_id = sb.catalog_item_id
+ AND (iss.store_id = sb.store_id OR iss.store_id IS NULL)
+WHERE sb.company_id = ?
+  AND iss.reorder_level IS NOT NULL
+  AND sb.qty_on_hand <= iss.reorder_level
+ORDER BY s.store_code, ci.item_code
+`
+
+type ListReorderItemsRow struct {
+	StoreID         uint64         `json:"store_id"`
+	CatalogItemID   uint64         `json:"catalog_item_id"`
+	QtyOnHand       string         `json:"qty_on_hand"`
+	StoreCode       string         `json:"store_code"`
+	StoreName       string         `json:"store_name"`
+	ItemCode        string         `json:"item_code"`
+	ItemName        string         `json:"item_name"`
+	UnitCode        sql.NullString `json:"unit_code"`
+	ReorderLevel    sql.NullString `json:"reorder_level"`
+	ReorderQuantity sql.NullString `json:"reorder_quantity"`
+}
+
+// Reports --------------------------------------------------------------------
+func (q *Queries) ListReorderItems(ctx context.Context, companyID uint64) ([]ListReorderItemsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listReorderItems, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListReorderItemsRow{}
+	for rows.Next() {
+		var i ListReorderItemsRow
+		if err := rows.Scan(
+			&i.StoreID,
+			&i.CatalogItemID,
+			&i.QtyOnHand,
+			&i.StoreCode,
+			&i.StoreName,
 			&i.ItemCode,
 			&i.ItemName,
 			&i.UnitCode,
+			&i.ReorderLevel,
+			&i.ReorderQuantity,
 		); err != nil {
 			return nil, err
 		}
@@ -1091,6 +1611,49 @@ func (q *Queries) ListStockBalances(ctx context.Context, arg ListStockBalancesPa
 			&i.IsControlled,
 			&i.ReceiptMode,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStockBalancesForStore = `-- name: ListStockBalancesForStore :many
+SELECT sb.catalog_item_id, CAST(SUM(sb.qty_on_hand) AS CHAR) AS qty_on_hand,
+       ci.unit_id
+FROM stock_balances sb
+JOIN catalog_items ci ON ci.company_id = sb.company_id AND ci.id = sb.catalog_item_id
+WHERE sb.company_id = ? AND sb.store_id = ?
+GROUP BY sb.catalog_item_id, ci.unit_id
+`
+
+type ListStockBalancesForStoreParams struct {
+	CompanyID uint64 `json:"company_id"`
+	StoreID   uint64 `json:"store_id"`
+}
+
+type ListStockBalancesForStoreRow struct {
+	CatalogItemID uint64      `json:"catalog_item_id"`
+	QtyOnHand     interface{} `json:"qty_on_hand"`
+	UnitID        uint64      `json:"unit_id"`
+}
+
+func (q *Queries) ListStockBalancesForStore(ctx context.Context, arg ListStockBalancesForStoreParams) ([]ListStockBalancesForStoreRow, error) {
+	rows, err := q.db.QueryContext(ctx, listStockBalancesForStore, arg.CompanyID, arg.StoreID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStockBalancesForStoreRow{}
+	for rows.Next() {
+		var i ListStockBalancesForStoreRow
+		if err := rows.Scan(&i.CatalogItemID, &i.QtyOnHand, &i.UnitID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1561,6 +2124,376 @@ func (q *Queries) ListStockReturns(ctx context.Context, arg ListStockReturnsPara
 	return items, nil
 }
 
+const listStockTransferLines = `-- name: ListStockTransferLines :many
+SELECT stl.id, stl.company_id, stl.transfer_id, stl.catalog_item_id, stl.quantity, stl.unit_id, stl.qty_received, stl.note, ci.item_code AS item_code, ci.name AS item_name, u.code AS unit_code
+FROM stock_transfer_lines stl
+JOIN catalog_items ci ON ci.company_id = stl.company_id AND ci.id = stl.catalog_item_id
+JOIN units_of_measure u ON u.company_id = stl.company_id AND u.id = stl.unit_id
+WHERE stl.company_id = ? AND stl.transfer_id = ?
+`
+
+type ListStockTransferLinesParams struct {
+	CompanyID  uint64 `json:"company_id"`
+	TransferID uint64 `json:"transfer_id"`
+}
+
+type ListStockTransferLinesRow struct {
+	ID            uint64         `json:"id"`
+	CompanyID     uint64         `json:"company_id"`
+	TransferID    uint64         `json:"transfer_id"`
+	CatalogItemID uint64         `json:"catalog_item_id"`
+	Quantity      string         `json:"quantity"`
+	UnitID        uint64         `json:"unit_id"`
+	QtyReceived   sql.NullString `json:"qty_received"`
+	Note          sql.NullString `json:"note"`
+	ItemCode      string         `json:"item_code"`
+	ItemName      string         `json:"item_name"`
+	UnitCode      string         `json:"unit_code"`
+}
+
+func (q *Queries) ListStockTransferLines(ctx context.Context, arg ListStockTransferLinesParams) ([]ListStockTransferLinesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listStockTransferLines, arg.CompanyID, arg.TransferID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStockTransferLinesRow{}
+	for rows.Next() {
+		var i ListStockTransferLinesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyID,
+			&i.TransferID,
+			&i.CatalogItemID,
+			&i.Quantity,
+			&i.UnitID,
+			&i.QtyReceived,
+			&i.Note,
+			&i.ItemCode,
+			&i.ItemName,
+			&i.UnitCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStockTransfers = `-- name: ListStockTransfers :many
+SELECT st.id, st.public_id, st.company_id, st.transfer_number, st.from_store_id, st.to_store_id, st.status, st.transfer_date, st.dispatched_at, st.received_at, st.dispatched_by_user_id, st.received_by_user_id, st.notes, st.created_at, st.updated_at, fs.store_code AS from_store_code, fs.name AS from_store_name,
+       ts.store_code AS to_store_code, ts.name AS to_store_name,
+       CONCAT(ud.first_name, ' ', ud.last_name) AS dispatched_by_name,
+       CONCAT(ur.first_name, ' ', ur.last_name) AS received_by_name,
+       (SELECT COUNT(*) FROM stock_transfer_lines stl WHERE stl.transfer_id = st.id) AS line_count
+FROM stock_transfers st
+JOIN stores fs ON fs.company_id = st.company_id AND fs.id = st.from_store_id
+JOIN stores ts ON ts.company_id = st.company_id AND ts.id = st.to_store_id
+LEFT JOIN users ud ON ud.id = st.dispatched_by_user_id
+LEFT JOIN users ur ON ur.id = st.received_by_user_id
+WHERE st.company_id = ?
+  AND (? = '' OR st.status = ?)
+ORDER BY st.created_at DESC
+LIMIT ? OFFSET ?
+`
+
+type ListStockTransfersParams struct {
+	CompanyID uint64 `json:"company_id"`
+	Status    string `json:"status"`
+	Limit     int32  `json:"limit"`
+	Offset    int32  `json:"offset"`
+}
+
+type ListStockTransfersRow struct {
+	ID                 uint64         `json:"id"`
+	PublicID           []byte         `json:"public_id"`
+	CompanyID          uint64         `json:"company_id"`
+	TransferNumber     string         `json:"transfer_number"`
+	FromStoreID        uint64         `json:"from_store_id"`
+	ToStoreID          uint64         `json:"to_store_id"`
+	Status             string         `json:"status"`
+	TransferDate       time.Time      `json:"transfer_date"`
+	DispatchedAt       sql.NullTime   `json:"dispatched_at"`
+	ReceivedAt         sql.NullTime   `json:"received_at"`
+	DispatchedByUserID sql.NullInt64  `json:"dispatched_by_user_id"`
+	ReceivedByUserID   sql.NullInt64  `json:"received_by_user_id"`
+	Notes              sql.NullString `json:"notes"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
+	FromStoreCode      string         `json:"from_store_code"`
+	FromStoreName      string         `json:"from_store_name"`
+	ToStoreCode        string         `json:"to_store_code"`
+	ToStoreName        string         `json:"to_store_name"`
+	DispatchedByName   string         `json:"dispatched_by_name"`
+	ReceivedByName     string         `json:"received_by_name"`
+	LineCount          int64          `json:"line_count"`
+}
+
+func (q *Queries) ListStockTransfers(ctx context.Context, arg ListStockTransfersParams) ([]ListStockTransfersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listStockTransfers,
+		arg.CompanyID,
+		arg.Status,
+		arg.Status,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStockTransfersRow{}
+	for rows.Next() {
+		var i ListStockTransfersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.CompanyID,
+			&i.TransferNumber,
+			&i.FromStoreID,
+			&i.ToStoreID,
+			&i.Status,
+			&i.TransferDate,
+			&i.DispatchedAt,
+			&i.ReceivedAt,
+			&i.DispatchedByUserID,
+			&i.ReceivedByUserID,
+			&i.Notes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FromStoreCode,
+			&i.FromStoreName,
+			&i.ToStoreCode,
+			&i.ToStoreName,
+			&i.DispatchedByName,
+			&i.ReceivedByName,
+			&i.LineCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStockValuation = `-- name: ListStockValuation :many
+SELECT sb.store_id, s.store_code, s.name AS store_name,
+       CAST(SUM(sb.qty_on_hand) AS CHAR) AS qty_on_hand,
+       CAST(SUM(sb.stock_value) AS CHAR) AS stock_value,
+       COUNT(*) AS line_count
+FROM stock_balances sb
+JOIN stores s ON s.company_id = sb.company_id AND s.id = sb.store_id
+WHERE sb.company_id = ?
+  AND (? = 0 OR sb.store_id = ?)
+GROUP BY sb.store_id, s.store_code, s.name
+ORDER BY s.store_code
+`
+
+type ListStockValuationParams struct {
+	CompanyID uint64 `json:"company_id"`
+	StoreID   uint64 `json:"store_id"`
+}
+
+type ListStockValuationRow struct {
+	StoreID    uint64      `json:"store_id"`
+	StoreCode  string      `json:"store_code"`
+	StoreName  string      `json:"store_name"`
+	QtyOnHand  interface{} `json:"qty_on_hand"`
+	StockValue interface{} `json:"stock_value"`
+	LineCount  int64       `json:"line_count"`
+}
+
+func (q *Queries) ListStockValuation(ctx context.Context, arg ListStockValuationParams) ([]ListStockValuationRow, error) {
+	rows, err := q.db.QueryContext(ctx, listStockValuation, arg.CompanyID, arg.StoreID, arg.StoreID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStockValuationRow{}
+	for rows.Next() {
+		var i ListStockValuationRow
+		if err := rows.Scan(
+			&i.StoreID,
+			&i.StoreCode,
+			&i.StoreName,
+			&i.QtyOnHand,
+			&i.StockValue,
+			&i.LineCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStocktakeLines = `-- name: ListStocktakeLines :many
+SELECT stl.id, stl.company_id, stl.stocktake_id, stl.catalog_item_id, stl.unit_id, stl.system_qty, stl.counted_qty, ci.item_code AS item_code, ci.name AS item_name, u.code AS unit_code,
+       ci.public_id AS item_public_id
+FROM stocktake_lines stl
+JOIN catalog_items ci ON ci.company_id = stl.company_id AND ci.id = stl.catalog_item_id
+JOIN units_of_measure u ON u.company_id = stl.company_id AND u.id = stl.unit_id
+WHERE stl.company_id = ? AND stl.stocktake_id = ?
+ORDER BY ci.item_code
+`
+
+type ListStocktakeLinesParams struct {
+	CompanyID   uint64 `json:"company_id"`
+	StocktakeID uint64 `json:"stocktake_id"`
+}
+
+type ListStocktakeLinesRow struct {
+	ID            uint64         `json:"id"`
+	CompanyID     uint64         `json:"company_id"`
+	StocktakeID   uint64         `json:"stocktake_id"`
+	CatalogItemID uint64         `json:"catalog_item_id"`
+	UnitID        uint64         `json:"unit_id"`
+	SystemQty     string         `json:"system_qty"`
+	CountedQty    sql.NullString `json:"counted_qty"`
+	ItemCode      string         `json:"item_code"`
+	ItemName      string         `json:"item_name"`
+	UnitCode      string         `json:"unit_code"`
+	ItemPublicID  []byte         `json:"item_public_id"`
+}
+
+func (q *Queries) ListStocktakeLines(ctx context.Context, arg ListStocktakeLinesParams) ([]ListStocktakeLinesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listStocktakeLines, arg.CompanyID, arg.StocktakeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStocktakeLinesRow{}
+	for rows.Next() {
+		var i ListStocktakeLinesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyID,
+			&i.StocktakeID,
+			&i.CatalogItemID,
+			&i.UnitID,
+			&i.SystemQty,
+			&i.CountedQty,
+			&i.ItemCode,
+			&i.ItemName,
+			&i.UnitCode,
+			&i.ItemPublicID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStocktakes = `-- name: ListStocktakes :many
+SELECT st.id, st.public_id, st.company_id, st.stocktake_number, st.store_id, st.status, st.planned_date, st.counted_at, st.posted_at, st.counted_by_user_id, st.posted_by_user_id, st.notes, st.created_at, st.updated_at, s.store_code, s.name AS store_name,
+       CONCAT(uc.first_name, ' ', uc.last_name) AS counted_by_name
+FROM stocktakes st
+JOIN stores s ON s.company_id = st.company_id AND s.id = st.store_id
+LEFT JOIN users uc ON uc.id = st.counted_by_user_id
+WHERE st.company_id = ?
+  AND (? = '' OR st.status = ?)
+ORDER BY st.created_at DESC
+LIMIT ? OFFSET ?
+`
+
+type ListStocktakesParams struct {
+	CompanyID uint64 `json:"company_id"`
+	Status    string `json:"status"`
+	Limit     int32  `json:"limit"`
+	Offset    int32  `json:"offset"`
+}
+
+type ListStocktakesRow struct {
+	ID              uint64         `json:"id"`
+	PublicID        []byte         `json:"public_id"`
+	CompanyID       uint64         `json:"company_id"`
+	StocktakeNumber string         `json:"stocktake_number"`
+	StoreID         uint64         `json:"store_id"`
+	Status          string         `json:"status"`
+	PlannedDate     time.Time      `json:"planned_date"`
+	CountedAt       sql.NullTime   `json:"counted_at"`
+	PostedAt        sql.NullTime   `json:"posted_at"`
+	CountedByUserID sql.NullInt64  `json:"counted_by_user_id"`
+	PostedByUserID  sql.NullInt64  `json:"posted_by_user_id"`
+	Notes           sql.NullString `json:"notes"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+	StoreCode       string         `json:"store_code"`
+	StoreName       string         `json:"store_name"`
+	CountedByName   string         `json:"counted_by_name"`
+}
+
+func (q *Queries) ListStocktakes(ctx context.Context, arg ListStocktakesParams) ([]ListStocktakesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listStocktakes,
+		arg.CompanyID,
+		arg.Status,
+		arg.Status,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStocktakesRow{}
+	for rows.Next() {
+		var i ListStocktakesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.CompanyID,
+			&i.StocktakeNumber,
+			&i.StoreID,
+			&i.Status,
+			&i.PlannedDate,
+			&i.CountedAt,
+			&i.PostedAt,
+			&i.CountedByUserID,
+			&i.PostedByUserID,
+			&i.Notes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.StoreCode,
+			&i.StoreName,
+			&i.CountedByName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStoreLocations = `-- name: ListStoreLocations :many
 SELECT id, company_id, store_id, code, name FROM store_locations
 WHERE company_id = ? AND store_id = ? ORDER BY code
@@ -1573,6 +2506,45 @@ type ListStoreLocationsParams struct {
 
 func (q *Queries) ListStoreLocations(ctx context.Context, arg ListStoreLocationsParams) ([]StoreLocation, error) {
 	rows, err := q.db.QueryContext(ctx, listStoreLocations, arg.CompanyID, arg.StoreID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StoreLocation{}
+	for rows.Next() {
+		var i StoreLocation
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyID,
+			&i.StoreID,
+			&i.Code,
+			&i.Name,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStoreLocationsForStore = `-- name: ListStoreLocationsForStore :many
+SELECT id, company_id, store_id, code, name FROM store_locations
+WHERE company_id = ? AND store_id = ? ORDER BY code
+`
+
+type ListStoreLocationsForStoreParams struct {
+	CompanyID uint64 `json:"company_id"`
+	StoreID   uint64 `json:"store_id"`
+}
+
+func (q *Queries) ListStoreLocationsForStore(ctx context.Context, arg ListStoreLocationsForStoreParams) ([]StoreLocation, error) {
+	rows, err := q.db.QueryContext(ctx, listStoreLocationsForStore, arg.CompanyID, arg.StoreID)
 	if err != nil {
 		return nil, err
 	}
@@ -1727,6 +2699,63 @@ func (q *Queries) ListUnitConversions(ctx context.Context, arg ListUnitConversio
 	return items, nil
 }
 
+const listUnitConversionsDetail = `-- name: ListUnitConversionsDetail :many
+
+SELECT iuc.id, iuc.catalog_item_id, iuc.from_unit_id, iuc.to_unit_id, iuc.factor,
+       fu.code AS from_unit_code, tu.code AS to_unit_code
+FROM item_unit_conversions iuc
+JOIN units_of_measure fu ON fu.company_id = iuc.company_id AND fu.id = iuc.from_unit_id
+JOIN units_of_measure tu ON tu.company_id = iuc.company_id AND tu.id = iuc.to_unit_id
+WHERE iuc.company_id = ? AND iuc.catalog_item_id = ?
+`
+
+type ListUnitConversionsDetailParams struct {
+	CompanyID     uint64 `json:"company_id"`
+	CatalogItemID uint64 `json:"catalog_item_id"`
+}
+
+type ListUnitConversionsDetailRow struct {
+	ID            uint64 `json:"id"`
+	CatalogItemID uint64 `json:"catalog_item_id"`
+	FromUnitID    uint64 `json:"from_unit_id"`
+	ToUnitID      uint64 `json:"to_unit_id"`
+	Factor        string `json:"factor"`
+	FromUnitCode  string `json:"from_unit_code"`
+	ToUnitCode    string `json:"to_unit_code"`
+}
+
+// Unit conversions -----------------------------------------------------------
+func (q *Queries) ListUnitConversionsDetail(ctx context.Context, arg ListUnitConversionsDetailParams) ([]ListUnitConversionsDetailRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUnitConversionsDetail, arg.CompanyID, arg.CatalogItemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUnitConversionsDetailRow{}
+	for rows.Next() {
+		var i ListUnitConversionsDetailRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CatalogItemID,
+			&i.FromUnitID,
+			&i.ToUnitID,
+			&i.Factor,
+			&i.FromUnitCode,
+			&i.ToUnitCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setGRNLineInventoryStatus = `-- name: SetGRNLineInventoryStatus :exec
 UPDATE goods_receipt_lines SET inventory_status = ?
 WHERE company_id = ? AND grn_id = ? AND id = ?
@@ -1744,6 +2773,64 @@ func (q *Queries) SetGRNLineInventoryStatus(ctx context.Context, arg SetGRNLineI
 		arg.InventoryStatus,
 		arg.CompanyID,
 		arg.GrnID,
+		arg.ID,
+	)
+	return err
+}
+
+const setStocktakeLineCounted = `-- name: SetStocktakeLineCounted :exec
+UPDATE stocktake_lines SET counted_qty = ?
+WHERE company_id = ? AND stocktake_id = ? AND catalog_item_id = ?
+`
+
+type SetStocktakeLineCountedParams struct {
+	CountedQty    sql.NullString `json:"counted_qty"`
+	CompanyID     uint64         `json:"company_id"`
+	StocktakeID   uint64         `json:"stocktake_id"`
+	CatalogItemID uint64         `json:"catalog_item_id"`
+}
+
+func (q *Queries) SetStocktakeLineCounted(ctx context.Context, arg SetStocktakeLineCountedParams) error {
+	_, err := q.db.ExecContext(ctx, setStocktakeLineCounted,
+		arg.CountedQty,
+		arg.CompanyID,
+		arg.StocktakeID,
+		arg.CatalogItemID,
+	)
+	return err
+}
+
+const updateItemStockSetting = `-- name: UpdateItemStockSetting :exec
+UPDATE item_stock_settings
+SET reorder_level = ?, reorder_quantity = ?, max_level = ?, is_stocked = ?,
+    receipt_mode = ?, is_controlled = ?, batch_tracked = ?, shelf_life_days = ?
+WHERE company_id = ? AND id = ?
+`
+
+type UpdateItemStockSettingParams struct {
+	ReorderLevel    sql.NullString `json:"reorder_level"`
+	ReorderQuantity sql.NullString `json:"reorder_quantity"`
+	MaxLevel        sql.NullString `json:"max_level"`
+	IsStocked       bool           `json:"is_stocked"`
+	ReceiptMode     string         `json:"receipt_mode"`
+	IsControlled    bool           `json:"is_controlled"`
+	BatchTracked    bool           `json:"batch_tracked"`
+	ShelfLifeDays   sql.NullInt32  `json:"shelf_life_days"`
+	CompanyID       uint64         `json:"company_id"`
+	ID              uint64         `json:"id"`
+}
+
+func (q *Queries) UpdateItemStockSetting(ctx context.Context, arg UpdateItemStockSettingParams) error {
+	_, err := q.db.ExecContext(ctx, updateItemStockSetting,
+		arg.ReorderLevel,
+		arg.ReorderQuantity,
+		arg.MaxLevel,
+		arg.IsStocked,
+		arg.ReceiptMode,
+		arg.IsControlled,
+		arg.BatchTracked,
+		arg.ShelfLifeDays,
+		arg.CompanyID,
 		arg.ID,
 	)
 	return err
@@ -1783,6 +2870,122 @@ type UpdateStockReturnStatusParams struct {
 
 func (q *Queries) UpdateStockReturnStatus(ctx context.Context, arg UpdateStockReturnStatusParams) error {
 	_, err := q.db.ExecContext(ctx, updateStockReturnStatus, arg.Status, arg.CompanyID, arg.ID)
+	return err
+}
+
+const updateStockTransferCancelled = `-- name: UpdateStockTransferCancelled :exec
+UPDATE stock_transfers SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP(6)
+WHERE company_id = ? AND id = ? AND status = 'draft'
+`
+
+type UpdateStockTransferCancelledParams struct {
+	CompanyID uint64 `json:"company_id"`
+	ID        uint64 `json:"id"`
+}
+
+func (q *Queries) UpdateStockTransferCancelled(ctx context.Context, arg UpdateStockTransferCancelledParams) error {
+	_, err := q.db.ExecContext(ctx, updateStockTransferCancelled, arg.CompanyID, arg.ID)
+	return err
+}
+
+const updateStockTransferDispatch = `-- name: UpdateStockTransferDispatch :exec
+UPDATE stock_transfers
+SET status = 'in_transit', dispatched_at = CURRENT_TIMESTAMP(6),
+    dispatched_by_user_id = ?
+WHERE company_id = ? AND id = ? AND status = 'draft'
+`
+
+type UpdateStockTransferDispatchParams struct {
+	DispatchedByUserID sql.NullInt64 `json:"dispatched_by_user_id"`
+	CompanyID          uint64        `json:"company_id"`
+	ID                 uint64        `json:"id"`
+}
+
+func (q *Queries) UpdateStockTransferDispatch(ctx context.Context, arg UpdateStockTransferDispatchParams) error {
+	_, err := q.db.ExecContext(ctx, updateStockTransferDispatch, arg.DispatchedByUserID, arg.CompanyID, arg.ID)
+	return err
+}
+
+const updateStockTransferLineReceived = `-- name: UpdateStockTransferLineReceived :exec
+UPDATE stock_transfer_lines SET qty_received = ?
+WHERE company_id = ? AND id = ?
+`
+
+type UpdateStockTransferLineReceivedParams struct {
+	QtyReceived sql.NullString `json:"qty_received"`
+	CompanyID   uint64         `json:"company_id"`
+	ID          uint64         `json:"id"`
+}
+
+func (q *Queries) UpdateStockTransferLineReceived(ctx context.Context, arg UpdateStockTransferLineReceivedParams) error {
+	_, err := q.db.ExecContext(ctx, updateStockTransferLineReceived, arg.QtyReceived, arg.CompanyID, arg.ID)
+	return err
+}
+
+const updateStockTransferReceived = `-- name: UpdateStockTransferReceived :exec
+UPDATE stock_transfers
+SET status = 'received', received_at = CURRENT_TIMESTAMP(6),
+    received_by_user_id = ?, updated_at = CURRENT_TIMESTAMP(6)
+WHERE company_id = ? AND id = ? AND status = 'in_transit'
+`
+
+type UpdateStockTransferReceivedParams struct {
+	ReceivedByUserID sql.NullInt64 `json:"received_by_user_id"`
+	CompanyID        uint64        `json:"company_id"`
+	ID               uint64        `json:"id"`
+}
+
+func (q *Queries) UpdateStockTransferReceived(ctx context.Context, arg UpdateStockTransferReceivedParams) error {
+	_, err := q.db.ExecContext(ctx, updateStockTransferReceived, arg.ReceivedByUserID, arg.CompanyID, arg.ID)
+	return err
+}
+
+const updateStocktakeCancelled = `-- name: UpdateStocktakeCancelled :exec
+UPDATE stocktakes SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP(6)
+WHERE company_id = ? AND id = ? AND status IN ('draft','counted')
+`
+
+type UpdateStocktakeCancelledParams struct {
+	CompanyID uint64 `json:"company_id"`
+	ID        uint64 `json:"id"`
+}
+
+func (q *Queries) UpdateStocktakeCancelled(ctx context.Context, arg UpdateStocktakeCancelledParams) error {
+	_, err := q.db.ExecContext(ctx, updateStocktakeCancelled, arg.CompanyID, arg.ID)
+	return err
+}
+
+const updateStocktakeCounted = `-- name: UpdateStocktakeCounted :exec
+UPDATE stocktakes
+SET status = 'counted', counted_at = CURRENT_TIMESTAMP(6), counted_by_user_id = ?
+WHERE company_id = ? AND id = ? AND status = 'draft'
+`
+
+type UpdateStocktakeCountedParams struct {
+	CountedByUserID sql.NullInt64 `json:"counted_by_user_id"`
+	CompanyID       uint64        `json:"company_id"`
+	ID              uint64        `json:"id"`
+}
+
+func (q *Queries) UpdateStocktakeCounted(ctx context.Context, arg UpdateStocktakeCountedParams) error {
+	_, err := q.db.ExecContext(ctx, updateStocktakeCounted, arg.CountedByUserID, arg.CompanyID, arg.ID)
+	return err
+}
+
+const updateStocktakePosted = `-- name: UpdateStocktakePosted :exec
+UPDATE stocktakes
+SET status = 'posted', posted_at = CURRENT_TIMESTAMP(6), posted_by_user_id = ?
+WHERE company_id = ? AND id = ? AND status = 'counted'
+`
+
+type UpdateStocktakePostedParams struct {
+	PostedByUserID sql.NullInt64 `json:"posted_by_user_id"`
+	CompanyID      uint64        `json:"company_id"`
+	ID             uint64        `json:"id"`
+}
+
+func (q *Queries) UpdateStocktakePosted(ctx context.Context, arg UpdateStocktakePostedParams) error {
+	_, err := q.db.ExecContext(ctx, updateStocktakePosted, arg.PostedByUserID, arg.CompanyID, arg.ID)
 	return err
 }
 
