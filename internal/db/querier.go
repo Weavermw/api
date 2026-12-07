@@ -1010,6 +1010,7 @@ type Querier interface {
 	ListContractsEndingBefore(ctx context.Context, arg ListContractsEndingBeforeParams) ([]ListContractsEndingBeforeRow, error)
 	// Cost codes and tax codes ----------------------------------------------------
 	ListCostCodes(ctx context.Context, arg ListCostCodesParams) ([]CostCode, error)
+	ListDemoRequests(ctx context.Context) ([]DemoRequest, error)
 	// Phase 3 organisation setup (doc 5.2, 11). Departments, positions, pay groups,
 	// pension funds and the company's HR rules.
 	//
@@ -1492,6 +1493,7 @@ type Querier interface {
 	UpdateCompanyMemberStatus(ctx context.Context, arg UpdateCompanyMemberStatusParams) error
 	UpdateCompanySetting(ctx context.Context, arg UpdateCompanySettingParams) error
 	UpdateContract(ctx context.Context, arg UpdateContractParams) error
+	UpdateDemoRequestStatus(ctx context.Context, arg UpdateDemoRequestStatusParams) error
 	// A PATCH loads the row, merges the body onto it and writes the whole record back.
 	// Doing the merge in Go rather than with COALESCE in SQL is what makes it possible
 	// to clear an optional field: COALESCE can supply a missing value, but it can never

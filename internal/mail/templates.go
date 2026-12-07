@@ -480,3 +480,73 @@ Log in to Weaver360 for details.
 </body></html>`, strings.ToUpper(outcomeLabel[:1])+outcomeLabel[1:], greeting, entityLabel, outcomeLabel, decider, entityLabel, commentBlock)
 	return subject, textBody, htmlBody
 }
+
+// DemoRequestNotification is the internal heads-up sent to sales when the
+// marketing site collects a "book a demo" request.
+func DemoRequestNotification(companyName, contactName, email, phone, projectSize, message string) (subject, textBody, htmlBody string) {
+	subject = "New demo request: " + companyName
+	orDash := func(v string) string {
+		if strings.TrimSpace(v) == "" {
+			return "—"
+		}
+		return v
+	}
+
+	textBody = fmt.Sprintf(`New demo request from the Weaver360 website.
+
+Company: %s
+Contact: %s
+Email: %s
+Phone: %s
+Project size: %s
+
+Message:
+%s
+
+— Weaver360 website`,
+		companyName, contactName, email, orDash(phone), orDash(projectSize), orDash(message))
+
+	htmlBody = fmt.Sprintf(`<!DOCTYPE html>
+<html><body style="margin:0;padding:0;background:#f4f6f5;font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="background:#f4f6f5;padding:32px 0;">
+    <tr><td align="center">
+      <table role="presentation" width="560" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;overflow:hidden;">
+        <tr><td style="background:#204b36;padding:24px 32px;">
+          <span style="color:#ffffff;font-size:20px;font-weight:bold;">Weaver360</span>
+        </td></tr>
+        <tr><td style="padding:32px;">
+          <h1 style="margin:0 0 8px;font-size:22px;color:#1a2b22;">New demo request</h1>
+          <p style="margin:0 0 24px;color:#4a5a52;font-size:15px;line-height:1.6;">Someone asked for a demo on the website.</p>
+          <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="background:#f4f6f5;border-radius:8px;margin:0 0 24px;">
+            <tr><td style="padding:16px 20px;">
+              <div style="font-size:12px;color:#8a9a92;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">Company</div>
+              <div style="font-size:16px;font-weight:bold;color:#1a2b22;margin-bottom:12px;">%s</div>
+              <div style="font-size:12px;color:#8a9a92;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">Contact</div>
+              <div style="font-size:14px;color:#4a5a52;margin-bottom:12px;">%s &middot; <a href="mailto:%s" style="color:#204b36;">%s</a>%s</div>
+              <div style="font-size:12px;color:#8a9a92;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">Project size</div>
+              <div style="font-size:14px;color:#4a5a52;">%s</div>
+            </td></tr>
+          </table>
+          <p style="margin:0 0 8px;font-size:12px;color:#8a9a92;text-transform:uppercase;letter-spacing:0.5px;">Message</p>
+          <p style="margin:0 0 24px;color:#4a5a52;font-size:14px;line-height:1.6;white-space:pre-wrap;">%s</p>
+          <p style="margin:0;color:#8a9a92;font-size:13px;line-height:1.6;">Reply directly to the requester to schedule the demo.</p>
+        </td></tr>
+        <tr><td style="padding:20px 32px;background:#f4f6f5;color:#8a9a92;font-size:12px;">
+          &copy; Weaver360 &middot; Construction management for Malawi
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>`,
+		html.EscapeString(companyName), html.EscapeString(contactName),
+		html.EscapeString(email), html.EscapeString(email),
+		func() string {
+			if strings.TrimSpace(phone) == "" {
+				return ""
+			}
+			return " · " + html.EscapeString(phone)
+		}(),
+		html.EscapeString(orDash(projectSize)),
+		html.EscapeString(orDash(message)))
+	return subject, textBody, htmlBody
+}

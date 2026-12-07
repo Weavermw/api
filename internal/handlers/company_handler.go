@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,7 +87,112 @@ func (h *CompanyHandler) SubmitDemoRequest(w http.ResponseWriter, r *http.Reques
 		httpx.WriteInternalError(w)
 		return
 	}
+
+	// Sales notification goes out after the insert commits: SMTP latency must
+	// never hold up the form, and a mail failure must not fail the request.
+	if h.mailer != nil && h.mailer.Enabled() {
+		to := os.Getenv("DEMO_NOTIFY_EMAIL")
+		if to == "" {
+			to = "weaver360mw@gmail.com"
+		}
+		phone, projectSize, message := "", "", ""
+		if req.Phone != nil {
+			phone = *req.Phone
+		}
+		if req.ProjectSize != nil {
+			projectSize = *req.ProjectSize
+		}
+		if req.Message != nil {
+			message = *req.Message
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			subject, textBody, htmlBody := mail.DemoRequestNotification(
+				req.CompanyName, req.ContactName, req.Email, phone, projectSize, message)
+			if err := h.mailer.SendHTML(to, subject, textBody, htmlBody); err != nil {
+				slog.ErrorContext(ctx, "demo request notification failed", "error", err, "to", to)
+				return
+			}
+			slog.InfoContext(ctx, "demo request notification sent", "to", to, "company", req.CompanyName)
+		}()
+	}
+
 	httpx.WriteSuccess(w, http.StatusCreated, map[string]any{"message": "demo request received"})
+}
+
+// demoRequestView is one row of the platform console's demo-request list.
+type demoRequestView struct {
+	ID           uint64 `json:"id"`
+	CompanyName  string `json:"company_name"`
+	ContactName  string `json:"contact_name"`
+	Email        string `json:"email"`
+	Phone        any    `json:"phone"`
+	ProjectSize  any    `json:"project_size"`
+	Message      any    `json:"message"`
+	Status       string `json:"status"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
+}
+
+func demoRequestViewOf(r db.DemoRequest) demoRequestView {
+	return demoRequestView{
+		ID: r.ID, CompanyName: r.CompanyName, ContactName: r.ContactName, Email: r.Email,
+		Phone: nullStr(r.Phone), ProjectSize: nullStr(r.ProjectSize), Message: nullStr(r.Message),
+		Status: r.Status, CreatedAt: timeRFC3339(r.CreatedAt), UpdatedAt: timeRFC3339(r.UpdatedAt),
+	}
+}
+
+// AdminListDemoRequests GET /v1/admin/demo-requests - platform admin only.
+func (h *CompanyHandler) AdminListDemoRequests(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePlatformAdmin(w, r) {
+		return
+	}
+	rows, err := h.q.ListDemoRequests(r.Context())
+	if err != nil {
+		slog.ErrorContext(r.Context(), "list demo requests", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	out := make([]demoRequestView, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, demoRequestViewOf(row))
+	}
+	httpx.WriteSuccess(w, http.StatusOK, map[string]any{"demo_requests": out})
+}
+
+// AdminUpdateDemoRequestStatus POST /v1/admin/demo-requests/{id}/status
+// Platform admin only; moves a request through new -> contacted -> closed.
+func (h *CompanyHandler) AdminUpdateDemoRequestStatus(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePlatformAdmin(w, r) {
+		return
+	}
+	var req struct {
+		Status string `json:"status"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	status := strings.TrimSpace(req.Status)
+	switch status {
+	case "new", "contacted", "closed":
+	default:
+		httpx.WriteBadRequest(w, "status must be new, contacted or closed")
+		return
+	}
+	id, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
+	if err != nil || id == 0 {
+		httpx.WriteBadRequest(w, "a valid request id is required")
+		return
+	}
+	if err := h.q.UpdateDemoRequestStatus(r.Context(), db.UpdateDemoRequestStatusParams{
+		Status: status, ID: id,
+	}); err != nil {
+		slog.ErrorContext(r.Context(), "update demo request status", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	httpx.WriteSuccess(w, http.StatusOK, map[string]any{"status": "saved"})
 }
 
 // ---------------------------------------------------------------------------

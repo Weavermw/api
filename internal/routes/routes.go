@@ -121,6 +121,8 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	mux.Handle("PUT /v1/admin/plans/{code}", authMiddleware.Required(http.HandlerFunc(h.Company.AdminUpdatePlanPricing)))
 	mux.Handle("GET /v1/admin/plans/{code}/pricing-history", authMiddleware.Required(http.HandlerFunc(h.Company.AdminPlanPricingHistory)))
 	mux.Handle("POST /v1/admin/plans", authMiddleware.Required(http.HandlerFunc(h.Company.AdminCreatePlan)))
+	mux.Handle("GET /v1/admin/demo-requests", authMiddleware.Required(http.HandlerFunc(h.Company.AdminListDemoRequests)))
+	mux.Handle("POST /v1/admin/demo-requests/{id}/status", authMiddleware.Required(http.HandlerFunc(h.Company.AdminUpdateDemoRequestStatus)))
 	protect(mux, authMiddleware, permissions, "GET", "/v1/plans/{code}/pricing", rbac.SubscriptionView, h.Company.GetPlanPricing)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/subscription/change-plan", rbac.SubscriptionManage, h.Company.ChangePlan)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/subscription/payments/{public_id}/submit", rbac.SubscriptionManage, h.Company.SubmitPaymentDetails)

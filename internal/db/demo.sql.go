@@ -35,3 +35,60 @@ func (q *Queries) InsertDemoRequest(ctx context.Context, arg InsertDemoRequestPa
 	)
 	return err
 }
+
+const listDemoRequests = `-- name: ListDemoRequests :many
+SELECT id, company_name, contact_name, email, phone, project_size, message, status, created_at, updated_at
+FROM demo_requests
+ORDER BY created_at DESC
+LIMIT 500
+`
+
+func (q *Queries) ListDemoRequests(ctx context.Context) ([]DemoRequest, error) {
+	rows, err := q.db.QueryContext(ctx, listDemoRequests)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DemoRequest{}
+	for rows.Next() {
+		var i DemoRequest
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyName,
+			&i.ContactName,
+			&i.Email,
+			&i.Phone,
+			&i.ProjectSize,
+			&i.Message,
+			&i.Status,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateDemoRequestStatus = `-- name: UpdateDemoRequestStatus :exec
+UPDATE demo_requests
+SET status = ?
+WHERE id = ?
+`
+
+type UpdateDemoRequestStatusParams struct {
+	Status string `json:"status"`
+	ID     uint64 `json:"id"`
+}
+
+func (q *Queries) UpdateDemoRequestStatus(ctx context.Context, arg UpdateDemoRequestStatusParams) error {
+	_, err := q.db.ExecContext(ctx, updateDemoRequestStatus, arg.Status, arg.ID)
+	return err
+}
