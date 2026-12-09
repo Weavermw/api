@@ -346,12 +346,9 @@ func runMigrations() error {
 // goose_db_version table exists, the goose version is adopted via Force so
 // already-applied migrations are not replayed.
 func adoptGooseVersion(db *sql.DB, m *migrate.Migrate) error {
-	version, dirty, err := m.Version()
+	version, _, err := m.Version()
 	if err != nil && !errors.Is(err, migrate.ErrNilVersion) {
 		return err
-	}
-	if version != 0 || dirty {
-		return nil
 	}
 
 	var gooseVersion int64
@@ -370,11 +367,11 @@ func adoptGooseVersion(db *sql.DB, m *migrate.Migrate) error {
 		}
 		return err
 	}
-	if gooseVersion <= 0 {
+	if gooseVersion <= int64(version) {
 		return nil
 	}
 
-	slog.Info("Adopting goose migration version", "version", gooseVersion)
+	slog.Info("Adopting goose migration version", "version", gooseVersion, "current", version)
 	return m.Force(int(gooseVersion))
 }
 
