@@ -1,0 +1,11 @@
+DROP TABLE IF EXISTS stock_return_lines;
+DROP TABLE IF EXISTS stock_returns;
+DROP TABLE IF EXISTS stock_issue_lines;
+DROP TABLE IF EXISTS stock_issues;
+DROP TABLE IF EXISTS stock_balances;
+DROP TABLE IF EXISTS stock_ledger;
+DROP TABLE IF EXISTS batches;
+DROP TABLE IF EXISTS item_unit_conversions;
+DROP TABLE IF EXISTS item_stock_settings;
+DROP TABLE IF EXISTS store_locations;
+DROP TABLE IF EXISTS stores;

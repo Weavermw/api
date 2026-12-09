@@ -1,0 +1,2 @@
+ALTER TABLE payroll_runs
+  MODIFY COLUMN warnings JSON NULL DEFAULT NULL;

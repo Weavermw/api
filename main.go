@@ -12,8 +12,10 @@ import (
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
+	"github.com/golang-migrate/migrate/v4"
+	gmymysql "github.com/golang-migrate/migrate/v4/database/mysql"
+	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/joho/godotenv"
-	"github.com/pressly/goose/v3"
 	"github.com/rs/cors"
 
 	migrationfiles "github.com/konzani/buildflow/db/migrations"
@@ -249,7 +251,7 @@ func runMigrations() error {
 
 	slog.Info("Connecting to database for migrations", "host", dbHost, "port", dbPort, "database", dbName)
 
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&loc=UTC", dbUser, dbPassword, dbHost, dbPort, dbName)
+	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&loc=UTC&multiStatements=true", dbUser, dbPassword, dbHost, dbPort, dbName)
 
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
@@ -286,10 +288,10 @@ func runMigrations() error {
 			}
 		}
 
-		// Reset goose migration version
-		_, err = db.Exec("DROP TABLE IF EXISTS goose_db_version")
+		// Reset golang-migrate version
+		_, err = db.Exec("DROP TABLE IF EXISTS schema_migrations")
 		if err != nil {
-			slog.Warn("Failed to drop goose version table", "error", err)
+			slog.Warn("Failed to drop schema_migrations table", "error", err)
 		}
 
 		_, err = db.Exec("SET FOREIGN_KEY_CHECKS = 1")
@@ -298,15 +300,31 @@ func runMigrations() error {
 		}
 	}
 
-	if err := goose.SetDialect("mysql"); err != nil {
-		return fmt.Errorf("failed to set dialect: %w", err)
-	}
-
-	goose.SetBaseFS(migrationfiles.FS)
-	migrationsDir := "."
 	slog.Info("Running embedded migrations")
 
-	if err := goose.Up(db, migrationsDir); err != nil {
+	driver, err := gmymysql.WithInstance(db, &gmymysql.Config{})
+	if err != nil {
+		return fmt.Errorf("failed to create migration driver: %w", err)
+	}
+	src, err := iofs.New(migrationfiles.FS, ".")
+	if err != nil {
+		return fmt.Errorf("failed to create migration source: %w", err)
+	}
+	m, err := migrate.NewWithInstance("iofs", src, "mysql", driver)
+	if err != nil {
+		return fmt.Errorf("failed to create migrator: %w", err)
+	}
+	defer func() {
+		srcErr, dbErr := m.Close()
+		if srcErr != nil {
+			slog.Warn("migration source close error", "error", srcErr)
+		}
+		if dbErr != nil {
+			slog.Warn("migration driver close error", "error", dbErr)
+		}
+	}()
+
+	if err := m.Up(); err != nil && err != migrate.ErrNoChange {
 		return fmt.Errorf("failed to run migrations: %w", err)
 	}
 

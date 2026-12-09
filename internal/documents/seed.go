@@ -8,9 +8,9 @@ import (
 // The catalogue every company is born with (doc 7).
 //
 // This list is also written out literally in
-// db/migrations/20261101120600_seed_document_types_and_folders.sql, which
+// db/migrations/20261101120600_seed_document_types_and_folders.up.sql, which
 // backfills companies that existed before Phase 2 shipped. The duplication cannot
-// be avoided: goose runs at process start, before any Go value could be read.
+// be avoided: migrations run at process start, before any Go value could be read.
 // When you change one, change the other, in the same commit.
 
 // DefaultNumberFormat is what a new type gets when a company has not chosen its

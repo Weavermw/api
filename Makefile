@@ -1,4 +1,4 @@
-.PHONY: build run run-dev test migrate migrate-up migrate-down sqlc clean
+.PHONY: build run run-dev test migrate migrate-up migrate-down migrate-status sqlc clean
 
 # Build the API server
 build:
@@ -16,13 +16,17 @@ run-dev:
 test:
 	go test -v ./...
 
-# Run database migrations up
+# Run database migrations up (uses DB_* env vars / .env)
 migrate-up:
-	goose -dir db/migrations mysql "user:password@tcp(localhost:3306)/buildflow?parseTime=true&loc=UTC" up
+	go run ./cmd/migrate up
 
 # Run database migrations down
 migrate-down:
-	goose -dir db/migrations mysql "user:password@tcp(localhost:3306)/buildflow?parseTime=true&loc=UTC" down
+	go run ./cmd/migrate down
+
+# Show migration status
+migrate-status:
+	go run ./cmd/migrate status
 
 # Generate sqlc code
 sqlc:
@@ -34,4 +38,4 @@ clean:
 
 # Create a new migration (usage: make migrate NAME=create_users_table)
 migrate:
-	goose -dir db/migrations mysql create $(NAME) sql
+	go run ./cmd/migrate create $(NAME) -ext sql -dir db/migrations

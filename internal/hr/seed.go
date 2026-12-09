@@ -2,9 +2,9 @@
 // internal/documents holds the document catalogue.
 //
 // The lists are written out a second time in
-// db/migrations/20261104101300_seed_hr_for_existing_companies.sql, which backfills
-// tenants that existed before Phase 3 shipped. The duplication is unavoidable: goose
-// runs at process start, before any Go value could be read. When you change one,
+// db/migrations/20261104101300_seed_hr_for_existing_companies.up.sql, which backfills
+// tenants that existed before Phase 3 shipped. The duplication is unavoidable: migrations
+// run at process start, before any Go value could be read. When you change one,
 // change the other in the same commit.
 //
 // Nothing here is a legal figure. The pay components are names and flags, the leave

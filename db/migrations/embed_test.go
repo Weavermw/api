@@ -1,19 +1,31 @@
 package migrations
 
 import (
+	"io/fs"
+	"strings"
 	"testing"
-
-	"github.com/pressly/goose/v3"
 )
 
 func TestEmbeddedMigrationsAreDiscoverable(t *testing.T) {
-	goose.SetBaseFS(FS)
-
-	migrations, err := goose.CollectMigrations(".", 0, 1<<63-1)
+	entries, err := fs.ReadDir(FS, ".")
 	if err != nil {
-		t.Fatalf("collect embedded migrations: %v", err)
+		t.Fatalf("read embedded migrations: %v", err)
 	}
-	if len(migrations) == 0 {
+
+	versions := map[string]bool{}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".up.sql") {
+			continue
+		}
+		version := strings.TrimSuffix(strings.TrimSuffix(name, ".up.sql"), ".down.sql")
+		version = strings.SplitN(version, "_", 2)[0]
+		if versions[version] {
+			t.Fatalf("duplicate migration version %s", version)
+		}
+		versions[version] = true
+	}
+	if len(versions) == 0 {
 		t.Fatal("expected embedded migrations")
 	}
 }
