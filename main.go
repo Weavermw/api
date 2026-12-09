@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -11,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 	"github.com/golang-migrate/migrate/v4"
 	gmymysql "github.com/golang-migrate/migrate/v4/database/mysql"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
@@ -288,10 +289,14 @@ func runMigrations() error {
 			}
 		}
 
-		// Reset golang-migrate version
+		// Reset migration version tables so a clean slate replays everything
 		_, err = db.Exec("DROP TABLE IF EXISTS schema_migrations")
 		if err != nil {
 			slog.Warn("Failed to drop schema_migrations table", "error", err)
+		}
+		_, err = db.Exec("DROP TABLE IF EXISTS goose_db_version")
+		if err != nil {
+			slog.Warn("Failed to drop goose_db_version table", "error", err)
 		}
 
 		_, err = db.Exec("SET FOREIGN_KEY_CHECKS = 1")
@@ -324,12 +329,53 @@ func runMigrations() error {
 		}
 	}()
 
+	if err := adoptGooseVersion(db, m); err != nil {
+		return fmt.Errorf("failed to adopt goose migration version: %w", err)
+	}
+
 	if err := m.Up(); err != nil && err != migrate.ErrNoChange {
 		return fmt.Errorf("failed to run migrations: %w", err)
 	}
 
 	slog.Info("Migrations completed successfully")
 	return nil
+}
+
+// adoptGooseVersion handles databases that were migrated by goose before the
+// switch to golang-migrate. If golang-migrate has no recorded version but a
+// goose_db_version table exists, the goose version is adopted via Force so
+// already-applied migrations are not replayed.
+func adoptGooseVersion(db *sql.DB, m *migrate.Migrate) error {
+	version, dirty, err := m.Version()
+	if err != nil && !errors.Is(err, migrate.ErrNilVersion) {
+		return err
+	}
+	if version != 0 || dirty {
+		return nil
+	}
+
+	var gooseVersion int64
+	err = db.QueryRow(`
+		SELECT version_id FROM goose_db_version
+		WHERE is_applied = 1
+		ORDER BY id DESC LIMIT 1`).Scan(&gooseVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		// Table may not exist on fresh databases.
+		var mysqlErr *mysql.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1146 {
+			return nil
+		}
+		return err
+	}
+	if gooseVersion <= 0 {
+		return nil
+	}
+
+	slog.Info("Adopting goose migration version", "version", gooseVersion)
+	return m.Force(int(gooseVersion))
 }
 
 func getEnv(key, defaultValue string) string {

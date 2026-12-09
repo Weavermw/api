@@ -13,10 +13,10 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,9 +25,9 @@ import (
 	"time"
 
 	"github.com/caarlos0/env/v11"
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 	"github.com/golang-migrate/migrate/v4"
-	_ "github.com/golang-migrate/migrate/v4/database/mysql"
+	gmymysql "github.com/golang-migrate/migrate/v4/database/mysql"
 	"github.com/golang-migrate/migrate/v4/source"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/joho/godotenv"
@@ -180,11 +180,16 @@ func cmdSteps(args []string, up bool) error {
 	n := fs.Int("n", 0, "number of migrations (0 = all for up, 1 for down)")
 	_ = fs.Parse(args)
 
-	m, err := openMigrator(*dir)
+	m, db, err := openMigrator(*dir)
 	if err != nil {
 		return err
 	}
 	defer m.Close()
+	defer db.Close()
+
+	if err := adoptGooseVersion(db, m); err != nil {
+		return fmt.Errorf("failed to adopt goose migration version: %w", err)
+	}
 
 	steps := *n
 	if !up {
@@ -194,9 +199,17 @@ func cmdSteps(args []string, up bool) error {
 		}
 	}
 	if steps == 0 {
-		return m.Up()
+		err := m.Up()
+		if errors.Is(err, migrate.ErrNoChange) {
+			return nil
+		}
+		return err
 	}
-	return m.Steps(steps)
+	err = m.Steps(steps)
+	if errors.Is(err, migrate.ErrNoChange) {
+		return nil
+	}
+	return err
 }
 
 func cmdForce(args []string) error {
@@ -211,7 +224,7 @@ func cmdForce(args []string) error {
 		return fmt.Errorf("invalid version %q", fs.Arg(0))
 	}
 
-	m, err := openMigrator(*dir)
+	m, _, err := openMigrator(*dir)
 	if err != nil {
 		return err
 	}
@@ -284,7 +297,7 @@ func cmdVersion(args []string) error {
 }
 
 func dbVersion(dir string) (uint, bool, error) {
-	m, err := openMigrator(dir)
+	m, _, err := openMigrator(dir)
 	if err != nil {
 		return 0, false, err
 	}
@@ -300,18 +313,75 @@ func openSource(dir string) (source.Driver, error) {
 	return iofs.New(os.DirFS(dir), ".")
 }
 
-func openMigrator(dir string) (*migrate.Migrate, error) {
+// openMigrator returns a migrator plus the underlying *sql.DB so callers can
+// inspect legacy goose state before running migrations.
+func openMigrator(dir string) (*migrate.Migrate, *sql.DB, error) {
 	src, err := openSource(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var c config
 	if err := env.Parse(&c); err != nil {
-		return nil, fmt.Errorf("failed to parse config: %w", err)
+		return nil, nil, fmt.Errorf("failed to parse config: %w", err)
 	}
 	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&multiStatements=true",
-		url.QueryEscape(c.User), url.QueryEscape(c.Password), c.Host, c.Port, c.Name)
+		c.User, c.Password, c.Host, c.Port, c.Name)
 
-	return migrate.NewWithSourceInstance("iofs", src, "mysql://"+dsn)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, nil, fmt.Errorf("failed to connect to database %s@%s:%s/%s: %w", c.User, c.Host, c.Port, c.Name, err)
+	}
+
+	driver, err := gmymysql.WithInstance(db, &gmymysql.Config{})
+	if err != nil {
+		db.Close()
+		return nil, nil, err
+	}
+	m, err := migrate.NewWithInstance("iofs", src, "mysql", driver)
+	if err != nil {
+		db.Close()
+		return nil, nil, err
+	}
+	return m, db, nil
+}
+
+// adoptGooseVersion handles databases that were migrated by goose before the
+// switch to golang-migrate. If golang-migrate has no recorded version but a
+// goose_db_version table exists, the goose version is adopted via Force so
+// already-applied migrations are not replayed.
+func adoptGooseVersion(db *sql.DB, m *migrate.Migrate) error {
+	version, dirty, err := m.Version()
+	if err != nil && !errors.Is(err, migrate.ErrNilVersion) {
+		return err
+	}
+	if version != 0 || dirty {
+		return nil
+	}
+
+	var gooseVersion int64
+	err = db.QueryRow(`
+		SELECT version_id FROM goose_db_version
+		WHERE is_applied = 1
+		ORDER BY id DESC LIMIT 1`).Scan(&gooseVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		var mysqlErr *mysql.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1146 {
+			return nil
+		}
+		return err
+	}
+	if gooseVersion <= 0 {
+		return nil
+	}
+
+	fmt.Printf("adopting goose migration version %d\n", gooseVersion)
+	return m.Force(int(gooseVersion))
 }
