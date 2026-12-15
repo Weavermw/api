@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jung-kurt/gofpdf"
+	"github.com/konzani/buildflow/internal/brand"
 )
 
 type Data struct {
@@ -34,10 +35,21 @@ func Render(data Data) ([]byte, error) {
 	pdf.AddPage()
 
 	pdf.SetTextColor(30, 41, 59)
-	pdf.SetFont("Helvetica", "B", 20)
-	pdf.CellFormat(100, 12, "WEAVER360", "", 0, "L", false, 0, "")
+	logoDrawn := false
+	if len(brand.LogoPNG) > 0 {
+		if pdf.RegisterImageOptionsReader("w360_logo",
+			gofpdf.ImageOptions{ImageType: "png"}, bytes.NewReader(brand.LogoPNG)) == nil {
+			pdf.Image("w360_logo", 18, 19, 45, 14.2, false, "", 0, "")
+			logoDrawn = true
+		}
+	}
+	if !logoDrawn {
+		pdf.SetFont("Helvetica", "B", 20)
+		pdf.CellFormat(100, 12, "WEAVER360", "", 0, "L", false, 0, "")
+	}
+	pdf.SetXY(120, 20)
 	pdf.SetFont("Helvetica", "B", 16)
-	pdf.CellFormat(74, 12, "INVOICE", "", 1, "R", false, 0, "")
+	pdf.CellFormat(72, 12, "INVOICE", "", 1, "R", false, 0, "")
 
 	pdf.SetDrawColor(214, 168, 61)
 	pdf.SetLineWidth(1)

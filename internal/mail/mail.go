@@ -23,6 +23,11 @@ import (
 	"time"
 )
 
+// BrandLogoURL is the publicly reachable URL of the Weaver360 logo, used in
+// HTML email headers. Set by New() from PUBLIC_API_URL; empty falls back to
+// the plain wordmark.
+var BrandLogoURL string
+
 type Mailer struct {
 	host     string
 	port     string
@@ -38,6 +43,14 @@ func New() *Mailer {
 	if from == "" {
 		from = user
 	}
+	base := strings.TrimRight(os.Getenv("PUBLIC_API_URL"), "/")
+	if base == "" {
+		base = strings.TrimRight(os.Getenv("PAYCHANGU_CALLBACK_BASE"), "/")
+	}
+	if base == "" {
+		base = "http://localhost:8000"
+	}
+	BrandLogoURL = base + "/v1/public/brand-logo"
 	return &Mailer{
 		host:     os.Getenv("SMTP_HOST"),
 		port:     envOr("SMTP_PORT", "465"),

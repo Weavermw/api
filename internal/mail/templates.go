@@ -62,6 +62,15 @@ func companySuffix(company string) string {
 	return " — " + company
 }
 
+// brandMark renders the email header brand: the logo image when BrandLogoURL
+// is configured, otherwise the plain "Weaver360" wordmark.
+func brandMark() string {
+	if BrandLogoURL == "" {
+		return `<span style="color:#ffffff;font-size:20px;font-weight:bold;">Weaver360</span>`
+	}
+	return fmt.Sprintf(`<span style="display:inline-block;background:#ffffff;border-radius:8px;padding:6px 14px;"><img src="%s" alt="Weaver360" style="height:26px;width:auto;border:0;display:block;" /></span>`, html.EscapeString(BrandLogoURL))
+}
+
 // InvoiceEmail renders the payment-receipt email that carries the invoice PDF.
 func InvoiceEmail(firstName, companyName, invoiceNumber, planName, amountLabel string) (subject, textBody, htmlBody string) {
 	subject = "Your Weaver360 invoice " + invoiceNumber
@@ -89,7 +98,7 @@ Your invoice is attached to this email as a PDF.
     <tr><td align="center">
       <table role="presentation" width="560" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;overflow:hidden;">
         <tr><td style="background:#204b36;padding:24px 32px;">
-          <span style="color:#ffffff;font-size:20px;font-weight:bold;">Weaver360</span>
+          %s
         </td></tr>
         <tr><td style="padding:32px;">
           <h1 style="margin:0 0 8px;font-size:22px;color:#1a2b22;">Payment received</h1>
@@ -112,7 +121,7 @@ Your invoice is attached to this email as a PDF.
       </table>
     </td></tr>
   </table>
-</body></html>`, html.EscapeString(greeting), html.EscapeString(companySuffix(company)),
+</body></html>`, brandMark(), html.EscapeString(greeting), html.EscapeString(companySuffix(company)),
 		html.EscapeString(invoiceNumber), html.EscapeString(planName), html.EscapeString(amountLabel))
 
 	return subject, textBody, htmlBody

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/konzani/buildflow/internal/auth"
+	"github.com/konzani/buildflow/internal/brand"
 	"github.com/konzani/buildflow/internal/handlers"
 	"github.com/konzani/buildflow/internal/rbac"
 )
@@ -60,6 +61,12 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	mux.HandleFunc("POST /v1/demo-requests", h.Company.SubmitDemoRequest)
 	mux.HandleFunc("GET /v1/public/billing", h.Company.PublicBilling)
 	mux.HandleFunc("GET /v1/public/config", h.Company.PublicConfig)
+	// Public brand logo so emails can render <img> headers.
+	mux.HandleFunc("GET /v1/public/brand-logo", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(brand.LogoPNG)
+	})
 	mux.HandleFunc("GET /v1/subscription/payments/gateway/callback", h.Company.GatewayCallback)
 	mux.HandleFunc("POST /v1/auth/forgot-password", h.Auth.ForgotPassword)
 	mux.HandleFunc("POST /v1/auth/reset-password", h.Auth.ResetPassword)
