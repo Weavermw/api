@@ -158,8 +158,12 @@ func (h *ProjectsHandler) ListSiteAttendanceAssignments(w http.ResponseWriter, r
 		}
 		siteFilter = sql.NullInt64{Int64: int64(site.ID), Valid: true}
 	}
+	scopeUID, _, ok := h.siteScope(ctx, w, scope, project)
+	if !ok {
+		return
+	}
 	rows, err := h.q.ListEmployeeSiteAssignments(ctx, db.ListEmployeeSiteAssignmentsParams{
-		CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: siteFilter,
+		CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: siteFilter, ScopeUserID: scopeUID, ScopeProjectID: project.ID,
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "list site assignments: query failed", "error", err)
@@ -211,7 +215,7 @@ func (h *ProjectsHandler) AssignEmployeeToSite(w http.ResponseWriter, r *http.Re
 		return
 	}
 	site, ok := h.loadAttendanceSite(ctx, w, scope, project, body.SitePublicID)
-	if !ok {
+	if !ok || !h.requireSiteScope(ctx, w, scope, project, site.ID) {
 		return
 	}
 	employee, err := h.q.GetEmployeeForSite(ctx, db.GetEmployeeForSiteParams{
@@ -274,6 +278,9 @@ func (h *ProjectsHandler) UnassignEmployeeFromSite(w http.ResponseWriter, r *htt
 		httpx.WriteNotFound(w, "site assignment")
 		return
 	}
+	if !h.requireSiteScope(ctx, w, scope, project, assignment.SiteID) {
+		return
+	}
 	if err := h.q.DeleteEmployeeSiteAssignment(ctx, db.DeleteEmployeeSiteAssignmentParams{
 		CompanyID: scope.CompanyID, ID: assignment.ID,
 	}); err != nil {
@@ -312,6 +319,9 @@ func (h *ProjectsHandler) UpdateEmployeeSiteAssignmentRole(w http.ResponseWriter
 	})
 	if err != nil || assignment.ProjectID != project.ID {
 		httpx.WriteNotFound(w, "site assignment")
+		return
+	}
+	if !h.requireSiteScope(ctx, w, scope, project, assignment.SiteID) {
 		return
 	}
 	if err := h.q.UpdateEmployeeSiteAssignmentRole(ctx, db.UpdateEmployeeSiteAssignmentRoleParams{
@@ -353,7 +363,7 @@ func (h *ProjectsHandler) siteAttendancePunchGate(w http.ResponseWriter, r *http
 		return
 	}
 	site, ok := h.loadAttendanceSite(ctx, w, scope, project, body.SitePublicID)
-	if !ok {
+	if !ok || !h.requireSiteScope(ctx, w, scope, project, site.ID) {
 		return
 	}
 	employee, err := h.q.GetEmployeeForSite(ctx, db.GetEmployeeForSiteParams{
@@ -510,11 +520,17 @@ func (h *ProjectsHandler) ListSiteAttendanceDay(w http.ResponseWriter, r *http.R
 		}
 		siteFilter = sql.NullInt64{Int64: int64(site.ID), Valid: true}
 	}
+	scopeUID, _, ok := h.siteScope(ctx, w, scope, project)
+	if !ok {
+		return
+	}
 	rows, err := h.q.ListSiteAttendanceDay(ctx, db.ListSiteAttendanceDayParams{
 		CompanyID: scope.CompanyID,
 		ProjectID: sql.NullInt64{Int64: int64(project.ID), Valid: true},
 		WorkDate:  workDate,
 		SiteID:    siteFilter,
+		ScopeUserID:    scopeUID,
+		ScopeProjectID: project.ID,
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "list site attendance: query failed", "error", err)

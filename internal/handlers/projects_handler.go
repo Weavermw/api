@@ -158,6 +158,10 @@ const (
 	ApprovalEntitySiteRequest         = "site_request"
 	ApprovalEntitySiteReport          = "site_report"
 	ApprovalEntityTender              = "tender"
+	ApprovalEntityPayrollRun          = "payroll_run"
+	ApprovalEntityPayrollPayment      = "payroll_payment"
+	ApprovalEntityFleetFuelLog        = "fleet_fuel_log"
+	ApprovalEntityFleetMaintenanceLog = "fleet_maintenance_log"
 )
 
 // Series codes (doc 4.2). They share number_sequences with the HR series.
@@ -181,6 +185,8 @@ const (
 	SeriesSupplier = "SUP"
 	SeriesClient   = "CLI"
 	SeriesTender   = "TND"
+	SeriesFL       = "FL"
+	SeriesFM       = "FM"
 )
 
 // defaultNumberSeries is the built-in answer for a company that never edited
@@ -212,6 +218,8 @@ var defaultNumberSeries = map[string]numberSeries{
 	SeriesSupplier: {"SUP", "{PREFIX}-{SEQ:4}", "never"},
 	SeriesClient:   {"CLI", "{PREFIX}-{SEQ:4}", "never"},
 	SeriesTender:   {"TND", "{PREFIX}-{PROJ}-{SEQ:4}", "never"},
+	SeriesFL:       {"FL", "{PREFIX}-{YYYY}-{SEQ:4}", "yearly"},
+	SeriesFM:       {"FM", "{PREFIX}-{YYYY}-{SEQ:4}", "yearly"},
 }
 
 // seriesSettings reads the company's override or falls back to the default.

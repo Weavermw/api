@@ -104,6 +104,13 @@ type EmployeeView struct {
 	TerminationReason any    `json:"termination_reason"`
 	Notes             any    `json:"notes"`
 	NationalID        any    `json:"national_id"`
+	PaymentMethod     any    `json:"payment_method"`
+	MobileOperator    any    `json:"mobile_operator"`
+	MobileAccountName any    `json:"mobile_account_name"`
+	MobilePhone       any    `json:"mobile_phone"`
+	BankName          any    `json:"bank_name"`
+	BankAccountName   any    `json:"bank_account_name"`
+	BankAccountNumber any    `json:"bank_account_number"`
 	CreatedAt         string `json:"created_at"`
 	UpdatedAt         string `json:"updated_at"`
 }
@@ -283,6 +290,13 @@ type CreateEmployeeRequest struct {
 	WorkerType     string `json:"worker_type"`
 	HireDate       string `json:"hire_date"`
 	Notes          string `json:"notes,omitempty"`
+	PaymentMethod  string `json:"payment_method,omitempty"`
+	MobileOperator string `json:"mobile_operator,omitempty"`
+	MobileAccountName string `json:"mobile_account_name,omitempty"`
+	MobilePhone    string `json:"mobile_phone,omitempty"`
+	BankName       string `json:"bank_name,omitempty"`
+	BankAccountName string `json:"bank_account_name,omitempty"`
+	BankAccountNumber string `json:"bank_account_number,omitempty"`
 }
 
 // CreateEmployee POST /v1/hr/employees
@@ -431,6 +445,13 @@ func (h *HRHandler) CreateEmployee(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	payment, ok := parseEmployeePayment(w, req.PaymentMethod, req.MobileOperator,
+		req.MobileAccountName, req.MobilePhone, req.BankName,
+		req.BankAccountName, req.BankAccountNumber)
+	if !ok {
+		return
+	}
+
 	params := db.InsertEmployeeParams{
 		CompanyID:       scope.CompanyID,
 		FirstName:       firstName,
@@ -462,6 +483,13 @@ func (h *HRHandler) CreateEmployee(w http.ResponseWriter, r *http.Request) {
 		Status:          "active",
 		HireDate:        hireDate,
 		Notes:           notes,
+		PaymentMethod:   payment.Method,
+		MobileOperator:  payment.MobileOperator,
+		MobileAccountName: payment.MobileAccountName,
+		MobilePhone:     payment.MobilePhone,
+		BankName:        payment.BankName,
+		BankAccountName: payment.BankAccountName,
+		BankAccountNumber: payment.BankAccountNumber,
 		CreatedByUserID: sql.NullInt64{Int64: int64(scope.UserID), Valid: true},
 	}
 
@@ -598,6 +626,13 @@ type UpdateEmployeeRequest struct {
 	PositionID     *string `json:"position_id,omitempty"`
 	WorkerType     *string `json:"worker_type,omitempty"`
 	Notes          *string `json:"notes,omitempty"`
+	PaymentMethod  *string `json:"payment_method,omitempty"`
+	MobileOperator *string `json:"mobile_operator,omitempty"`
+	MobileAccountName *string `json:"mobile_account_name,omitempty"`
+	MobilePhone    *string `json:"mobile_phone,omitempty"`
+	BankName       *string `json:"bank_name,omitempty"`
+	BankAccountName *string `json:"bank_account_name,omitempty"`
+	BankAccountNumber *string `json:"bank_account_number,omitempty"`
 }
 
 // UpdateEmployee PATCH /v1/hr/employees/{public_id}
@@ -765,6 +800,69 @@ func (h *HRHandler) UpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		next.WorkerType = value
 	}
 
+	// Payment fields merge like every other column, then the combination is
+	// validated once against the resulting record - a PATCH that switches the
+	// method without the matching details is refused here, not at payroll.
+	if req.PaymentMethod != nil {
+		value, ok := optionalText(w, "payment_method", *req.PaymentMethod, 20)
+		if !ok {
+			return
+		}
+		value.String = strings.ToLower(value.String)
+		next.PaymentMethod = value
+	}
+	if req.MobileOperator != nil {
+		value, ok := optionalText(w, "mobile_operator", *req.MobileOperator, 20)
+		if !ok {
+			return
+		}
+		value.String = strings.ToLower(value.String)
+		next.MobileOperator = value
+	}
+	if req.MobileAccountName != nil {
+		value, ok := optionalText(w, "mobile_account_name", *req.MobileAccountName, 150)
+		if !ok {
+			return
+		}
+		next.MobileAccountName = value
+	}
+	if req.MobilePhone != nil {
+		value, ok := optionalText(w, "mobile_phone", *req.MobilePhone, phoneMaxLen)
+		if !ok {
+			return
+		}
+		next.MobilePhone = value
+	}
+	if req.BankName != nil {
+		value, ok := optionalText(w, "bank_name", *req.BankName, 100)
+		if !ok {
+			return
+		}
+		next.BankName = value
+	}
+	if req.BankAccountName != nil {
+		value, ok := optionalText(w, "bank_account_name", *req.BankAccountName, 150)
+		if !ok {
+			return
+		}
+		next.BankAccountName = value
+	}
+	if req.BankAccountNumber != nil {
+		value, ok := optionalText(w, "bank_account_number", *req.BankAccountNumber, 50)
+		if !ok {
+			return
+		}
+		next.BankAccountNumber = value
+	}
+	if !validateEmployeePayment(w, employeePaymentCols{
+		Method: next.PaymentMethod, MobileOperator: next.MobileOperator,
+		MobileAccountName: next.MobileAccountName, MobilePhone: next.MobilePhone,
+		BankName: next.BankName, BankAccountName: next.BankAccountName,
+		BankAccountNumber: next.BankAccountNumber,
+	}) {
+		return
+	}
+
 	if req.NationalID != nil {
 		sealed, digest, last4, err := h.sealIdentity(*req.NationalID)
 		if err != nil {
@@ -875,6 +973,13 @@ func (h *HRHandler) UpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		DepartmentID:    next.DepartmentID,
 		PositionID:      next.PositionID,
 		WorkerType:      next.WorkerType,
+		PaymentMethod:   next.PaymentMethod,
+		MobileOperator:  next.MobileOperator,
+		MobileAccountName: next.MobileAccountName,
+		MobilePhone:     next.MobilePhone,
+		BankName:        next.BankName,
+		BankAccountName: next.BankAccountName,
+		BankAccountNumber: next.BankAccountNumber,
 		Notes:           next.Notes,
 		CompanyID:       scope.CompanyID,
 		ID:              current.ID,
@@ -1096,6 +1201,13 @@ func (h *HRHandler) employeeView(ctx context.Context, r *http.Request, w http.Re
 		PhotoFileID:       publicIDOrEmpty(row.PhotoFileID),
 		TerminationReason: nullStr(row.TerminationReason),
 		Notes:             nullStr(row.Notes),
+		PaymentMethod:     nullStr(row.PaymentMethod),
+		MobileOperator:    nullStr(row.MobileOperator),
+		MobileAccountName: nullStr(row.MobileAccountName),
+		MobilePhone:       nullStr(row.MobilePhone),
+		BankName:          nullStr(row.BankName),
+		BankAccountName:   nullStr(row.BankAccountName),
+		BankAccountNumber: nullStr(row.BankAccountNumber),
 		CreatedAt:         timeRFC3339(row.CreatedAt),
 		UpdatedAt:         timeRFC3339(row.UpdatedAt),
 	}
@@ -1137,6 +1249,104 @@ func (h *HRHandler) employeeView(ctx context.Context, r *http.Request, w http.Re
 			"available":       sensitive.NationalIDEnc.Valid,
 		})
 	return view
+}
+
+// employeePaymentCols groups the payout fields so create and update share one
+// validation pass.
+type employeePaymentCols struct {
+	Method            sql.NullString
+	MobileOperator    sql.NullString
+	MobileAccountName sql.NullString
+	MobilePhone       sql.NullString
+	BankName          sql.NullString
+	BankAccountName   sql.NullString
+	BankAccountNumber sql.NullString
+}
+
+// parseEmployeePayment reads the payout fields off a create body. Blank means
+// unset; the combination is then checked by validateEmployeePayment.
+func parseEmployeePayment(w http.ResponseWriter, method, operator, accountName,
+	mobilePhone, bankName, bankAccountName, bankAccountNumber string) (employeePaymentCols, bool) {
+
+	var p employeePaymentCols
+	var ok bool
+	if p.Method, ok = optionalText(w, "payment_method", method, 20); !ok {
+		return p, false
+	}
+	if p.Method.Valid {
+		p.Method.String = strings.ToLower(p.Method.String)
+	}
+	if p.MobileOperator, ok = optionalText(w, "mobile_operator", operator, 20); !ok {
+		return p, false
+	}
+	if p.MobileOperator.Valid {
+		p.MobileOperator.String = strings.ToLower(p.MobileOperator.String)
+	}
+	if p.MobileAccountName, ok = optionalText(w, "mobile_account_name", accountName, 150); !ok {
+		return p, false
+	}
+	if p.MobilePhone, ok = optionalText(w, "mobile_phone", mobilePhone, phoneMaxLen); !ok {
+		return p, false
+	}
+	if p.BankName, ok = optionalText(w, "bank_name", bankName, 100); !ok {
+		return p, false
+	}
+	if p.BankAccountName, ok = optionalText(w, "bank_account_name", bankAccountName, 150); !ok {
+		return p, false
+	}
+	if p.BankAccountNumber, ok = optionalText(w, "bank_account_number", bankAccountNumber, 50); !ok {
+		return p, false
+	}
+	if !validateEmployeePayment(w, p) {
+		return p, false
+	}
+	return p, true
+}
+
+// validateEmployeePayment enforces the shape each method needs: mobile money
+// pays to an operator wallet, bank pays to an account, cash needs nothing.
+// A record with no method set is valid - payroll simply reports it unpaid-via.
+func validateEmployeePayment(w http.ResponseWriter, p employeePaymentCols) bool {
+	if p.Method.Valid {
+		switch p.Method.String {
+		case "cash":
+		case "mobile_money":
+			if !p.MobileOperator.Valid || (p.MobileOperator.String != "airtel" && p.MobileOperator.String != "tnm") {
+				httpx.WriteBadRequest(w, "mobile money payment needs mobile_operator airtel or tnm")
+				return false
+			}
+			if !p.MobileAccountName.Valid {
+				httpx.WriteBadRequest(w, "mobile money payment needs the account name")
+				return false
+			}
+			if !p.MobilePhone.Valid {
+				httpx.WriteBadRequest(w, "mobile money payment needs the mobile money phone number")
+				return false
+			}
+		case "bank":
+			if !p.BankName.Valid {
+				httpx.WriteBadRequest(w, "bank payment needs the bank name")
+				return false
+			}
+			if !p.BankAccountName.Valid {
+				httpx.WriteBadRequest(w, "bank payment needs the account name")
+				return false
+			}
+			if !p.BankAccountNumber.Valid {
+				httpx.WriteBadRequest(w, "bank payment needs the account number")
+				return false
+			}
+		default:
+			httpx.WriteBadRequest(w, "payment_method must be cash, mobile_money or bank")
+			return false
+		}
+	}
+	if p.MobileOperator.Valid && p.MobileOperator.String != "" &&
+		p.MobileOperator.String != "airtel" && p.MobileOperator.String != "tnm" {
+		httpx.WriteBadRequest(w, "mobile_operator must be airtel or tnm")
+		return false
+	}
+	return true
 }
 
 // employeeWorkerType validates a worker type against the CHECK list.
@@ -1199,6 +1409,13 @@ func employeeChanges(req UpdateEmployeeRequest) map[string]interface{} {
 	add("department_id", req.DepartmentID != nil)
 	add("position_id", req.PositionID != nil)
 	add("worker_type", req.WorkerType != nil)
+	add("payment_method", req.PaymentMethod != nil)
+	add("mobile_operator", req.MobileOperator != nil)
+	add("mobile_account_name", req.MobileAccountName != nil)
+	add("mobile_phone", req.MobilePhone != nil)
+	add("bank_name", req.BankName != nil)
+	add("bank_account_name", req.BankAccountName != nil)
+	add("bank_account_number", req.BankAccountNumber != nil)
 	add("notes", req.Notes != nil)
 	return map[string]interface{}{"changed_fields": fields}
 }

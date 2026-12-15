@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -1856,22 +1861,24 @@ func renderPurchaseOrderPDF(company db.Company, po db.GetPurchaseOrderDetailRow,
 	})
 	pdf.AddPage()
 
-	// Letterhead: the company on the left, the document identity on the right.
+	// Letterhead: logo above the company name on the left, the document
+	// identity on the right, both starting at the same baseline.
+	nameY := poLetterheadLogo(pdf, company.LogoUrl.String)
 	pdf.SetFont("Helvetica", "B", 15)
-	pdf.SetXY(15, poPageTop)
+	pdf.SetXY(15, nameY)
 	pdf.CellFormat(110, 7, company.Name, "", 0, "L", false, 0, "")
 	pdf.SetFont("Helvetica", "B", 13)
-	pdf.SetXY(125, poPageTop)
+	pdf.SetXY(125, nameY)
 	pdf.SetTextColor(poAccent[0], poAccent[1], poAccent[2])
 	pdf.CellFormat(70, 7, "PURCHASE ORDER", "", 1, "R", false, 0, "")
 	pdf.SetTextColor(poMuted[0], poMuted[1], poMuted[2])
 	pdf.SetFont("Helvetica", "", 8.5)
-	pdf.SetXY(15, poPageTop+8)
+	pdf.SetXY(15, nameY+8)
 	pdf.CellFormat(110, 4.5, poIdentityLine(company), "", 1, "L", false, 0, "")
-	pdf.SetXY(125, poPageTop+8)
+	pdf.SetXY(125, nameY+8)
 	pdf.CellFormat(70, 4.5, po.PoNumber, "", 1, "R", false, 0, "")
 
-	pdf.SetY(poPageTop + 17)
+	pdf.SetY(nameY + 17)
 	pdf.Line(15, pdf.GetY(), 195, pdf.GetY())
 
 	// Two panels: who is being ordered from, and the terms of the order.
@@ -2082,6 +2089,60 @@ func poIdentityLine(company db.Company) string {
 		return ""
 	}
 	return strings.Join(parts, "  |  ")
+}
+
+// poLetterheadLogo draws the company logo uploaded in Settings (stored as a
+// data: URI on companies.logo_url) above the company name in the letterhead
+// and returns the y position the company text block should start at. When
+// there is no usable logo it draws nothing and returns the default top margin.
+func poLetterheadLogo(pdf *gofpdf.Fpdf, logoURL string) float64 {
+	const (
+		logoX    = 15.0
+		logoMaxW = 35.0
+		logoMaxH = 12.0
+		gap      = 3.0
+	)
+	if !strings.HasPrefix(logoURL, "data:") {
+		return poPageTop
+	}
+	comma := strings.IndexByte(logoURL, ',')
+	if comma < 0 {
+		return poPageTop
+	}
+	head, payload := logoURL[:comma], logoURL[comma+1:]
+	if !strings.HasSuffix(head, ";base64") {
+		return poPageTop
+	}
+	mime := strings.TrimSuffix(strings.TrimPrefix(head, "data:"), ";base64")
+	imgType := map[string]string{
+		"image/png":  "png",
+		"image/jpeg": "jpg",
+		"image/jpg":  "jpg",
+		"image/gif":  "gif",
+	}[mime]
+	if imgType == "" {
+		return poPageTop
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return poPageTop
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return poPageTop
+	}
+	w := logoMaxW
+	h := float64(cfg.Height) * w / float64(cfg.Width)
+	if h > logoMaxH {
+		h = logoMaxH
+		w = float64(cfg.Width) * h / float64(cfg.Height)
+	}
+	if pdf.RegisterImageOptionsReader("company_logo",
+		gofpdf.ImageOptions{ImageType: imgType}, bytes.NewReader(raw)) == nil {
+		return poPageTop
+	}
+	pdf.Image("company_logo", logoX, poPageTop, w, h, false, "", 0, "")
+	return poPageTop + h + gap
 }
 
 func firstLine(value string) string {

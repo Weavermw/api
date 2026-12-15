@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -233,6 +234,48 @@ func (h *store) invalidateMember(memberUserPublicID []byte) {
 	h.rbac.InvalidateUser(id)
 }
 
+// errPlanSeatLimit is returned inside a transaction when adding one more
+// company member would exceed the subscription plan's user cap.
+var errPlanSeatLimit = errors.New("plan user limit reached")
+
+// effectivePlanCap resolves the cap that applies to one company: a per-company
+// override set from the console wins over the plan's own limit. 0 means
+// unlimited at both levels.
+func effectivePlanCap(plan uint32, override sql.NullInt32) uint32 {
+	if override.Valid {
+		return uint32(override.Int32)
+	}
+	return plan
+}
+
+// checkPlanSeatLimit enforces plans.max_users for a company about to gain one
+// member seat. Seats are counted exactly like the members list and the seat
+// meter: every membership that is not 'removed' occupies one, so an invited or
+// suspended member already holds their seat. A missing subscription row leaves
+// the limit unenforced, matching the project cap in createProject. A cap of 0
+// means unlimited.
+func checkPlanSeatLimit(ctx context.Context, q *db.Queries, companyID uint64) error {
+	subscription, err := q.GetSubscriptionByCompany(ctx, companyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	maxUsers := effectivePlanCap(subscription.PlanMaxUsers, subscription.CompanyMaxUsersOverride)
+	if maxUsers == 0 {
+		return nil
+	}
+	used, err := q.CountCompanyMembers(ctx, db.CountCompanyMembersParams{CompanyID: companyID})
+	if err != nil {
+		return err
+	}
+	if used >= int64(maxUsers) {
+		return errPlanSeatLimit
+	}
+	return nil
+}
+
 // decodeBody reads a JSON request body, rejecting unknown fields so a client
 // typo cannot be silently ignored.
 func decodeBody(w http.ResponseWriter, r *http.Request, dst interface{}) bool {
@@ -321,6 +364,21 @@ func nullStrStr(s sql.NullString) string {
 		return ""
 	}
 	return s.String
+}
+
+// textAny unwraps the interface{} values sqlc hands back for COALESCE'd
+// expressions, which MySQL drivers may deliver as []byte rather than string.
+func textAny(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return t
+	case []byte:
+		return string(t)
+	default:
+		return fmt.Sprint(t)
+	}
 }
 
 // toNullString turns an empty query-string filter into SQL NULL, which is what

@@ -3,8 +3,10 @@
 -- without projects.view_all only ever rows over projects they belong to.
 
 -- name: ListProjects :many
-SELECT p.*
+SELECT p.*, COALESCE(BIN_TO_UUID(u.public_id), '') AS project_manager_user_public_id,
+       COALESCE(CONCAT(u.first_name, ' ', u.last_name), '') AS project_manager_name
 FROM projects p
+LEFT JOIN users u ON u.id = p.project_manager_user_id
 WHERE p.company_id = sqlc.arg('company_id')
   AND p.deleted_at IS NULL
   AND (sqlc.arg('view_all') = 1
@@ -42,17 +44,18 @@ WHERE p.company_id = sqlc.arg('company_id')
        OR p.name LIKE CONCAT('%', sqlc.narg('search'), '%')
        OR p.project_number LIKE CONCAT('%', sqlc.narg('search'), '%'));
 
--- The plan limit counts every project that is not finished; closed and
--- cancelled work no longer occupies a slot (doc 5.4 max_projects).
+-- The plan limit counts every project the company has ever created; only a
+-- soft-deleted row frees its slot. Status does not matter - closed and
+-- cancelled work still occupies a seat on the plan.
 -- name: CountProjectsForPlanLimit :one
 SELECT COUNT(*) AS total
 FROM projects p
 WHERE p.company_id = ?
-  AND p.deleted_at IS NULL
-  AND p.status NOT IN ('closed', 'cancelled');
+  AND p.deleted_at IS NULL;
 
 -- name: GetProjectByPublicID :one
 SELECT p.*, c.name AS client_name, c.client_code AS client_code,
+       COALESCE(BIN_TO_UUID(u.public_id), '') AS project_manager_user_public_id,
        COALESCE(CONCAT(u.first_name, ' ', u.last_name), '') AS project_manager_name
 FROM projects p
 LEFT JOIN clients c ON c.company_id = p.company_id AND c.id = p.client_id
@@ -122,6 +125,13 @@ UPDATE projects
 SET status = ?, updated_at = NOW(6)
 WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id') AND deleted_at IS NULL;
 
+-- Kept in sync when a project_members row with the project_manager role is
+-- added or ended, so the project's manager field always reflects the team.
+-- name: SetProjectManagerUser :exec
+UPDATE projects
+SET project_manager_user_id = sqlc.narg('user_id'), updated_at = NOW(6)
+WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id') AND deleted_at IS NULL;
+
 -- Set by the 4B budget sync when a BOQ revision is approved (doc 6.2 rule 4).
 -- name: UpdateProjectContractSum :exec
 UPDATE projects
@@ -146,7 +156,12 @@ WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id') AND deleted_at
 
 -- name: ListProjectSites :many
 SELECT * FROM project_sites
-WHERE company_id = sqlc.arg('company_id') AND project_id = sqlc.arg('project_id')
+WHERE project_sites.company_id = sqlc.arg('company_id') AND project_sites.project_id = sqlc.arg('project_id')
+  AND (sqlc.arg('scope_user_id') = 0 OR project_sites.id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.project_id = sqlc.arg('scope_project_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')))
 ORDER BY is_default_delivery DESC, name;
 
 -- name: GetProjectSite :one
@@ -193,6 +208,21 @@ ORDER BY pm.project_role, user_name;
 -- name: AddProjectMember :execresult
 INSERT INTO project_members (public_id, company_id, project_id, user_id, project_role, start_date, end_date)
 VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- (project, user, role) is unique even after a membership ends, so re-adding
+-- the same person to the same role reopens the ended row instead of inserting.
+-- name: ReactivateProjectMember :execrows
+UPDATE project_members
+SET end_date = NULL, start_date = ?, updated_at = NOW(6)
+WHERE company_id = ?
+  AND project_id = ?
+  AND user_id = ?
+  AND project_role = ?
+  AND end_date IS NOT NULL;
+
+-- name: GetProjectMemberPublicIDByKey :one
+SELECT public_id FROM project_members
+WHERE company_id = ? AND project_id = ? AND user_id = ? AND project_role = ?;
 
 -- name: GetProjectMember :one
 SELECT * FROM project_members

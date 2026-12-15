@@ -132,11 +132,11 @@ SELECT COUNT(*) AS total
 FROM projects p
 WHERE p.company_id = ?
   AND p.deleted_at IS NULL
-  AND p.status NOT IN ('closed', 'cancelled')
 `
 
-// The plan limit counts every project that is not finished; closed and
-// cancelled work no longer occupies a slot (doc 5.4 max_projects).
+// The plan limit counts every project the company has ever created; only a
+// soft-deleted row frees its slot. Status does not matter - closed and
+// cancelled work still occupies a seat on the plan.
 func (q *Queries) CountProjectsForPlanLimit(ctx context.Context, companyID uint64) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countProjectsForPlanLimit, companyID)
 	var total int64
@@ -477,6 +477,7 @@ func (q *Queries) GetProjectByNumber(ctx context.Context, arg GetProjectByNumber
 
 const getProjectByPublicID = `-- name: GetProjectByPublicID :one
 SELECT p.id, p.public_id, p.company_id, p.project_number, p.name, p.description, p.client_id, p.contract_type, p.contract_reference, p.contract_sum, p.currency, p.start_date, p.planned_end_date, p.actual_end_date, p.defects_liability_months, p.retention_percent, p.status, p.project_manager_user_id, p.project_manager_employee_id, p.region, p.district, p.location_description, p.latitude, p.longitude, p.created_at, p.updated_at, p.deleted_at, c.name AS client_name, c.client_code AS client_code,
+       COALESCE(BIN_TO_UUID(u.public_id), '') AS project_manager_user_public_id,
        COALESCE(CONCAT(u.first_name, ' ', u.last_name), '') AS project_manager_name
 FROM projects p
 LEFT JOIN clients c ON c.company_id = p.company_id AND c.id = p.client_id
@@ -492,36 +493,37 @@ type GetProjectByPublicIDParams struct {
 }
 
 type GetProjectByPublicIDRow struct {
-	ID                       uint64         `json:"id"`
-	PublicID                 []byte         `json:"public_id"`
-	CompanyID                uint64         `json:"company_id"`
-	ProjectNumber            string         `json:"project_number"`
-	Name                     string         `json:"name"`
-	Description              sql.NullString `json:"description"`
-	ClientID                 sql.NullInt64  `json:"client_id"`
-	ContractType             string         `json:"contract_type"`
-	ContractReference        sql.NullString `json:"contract_reference"`
-	ContractSum              string         `json:"contract_sum"`
-	Currency                 string         `json:"currency"`
-	StartDate                sql.NullTime   `json:"start_date"`
-	PlannedEndDate           sql.NullTime   `json:"planned_end_date"`
-	ActualEndDate            sql.NullTime   `json:"actual_end_date"`
-	DefectsLiabilityMonths   sql.NullInt32  `json:"defects_liability_months"`
-	RetentionPercent         sql.NullString `json:"retention_percent"`
-	Status                   string         `json:"status"`
-	ProjectManagerUserID     sql.NullInt64  `json:"project_manager_user_id"`
-	ProjectManagerEmployeeID sql.NullInt64  `json:"project_manager_employee_id"`
-	Region                   sql.NullString `json:"region"`
-	District                 sql.NullString `json:"district"`
-	LocationDescription      sql.NullString `json:"location_description"`
-	Latitude                 sql.NullString `json:"latitude"`
-	Longitude                sql.NullString `json:"longitude"`
-	CreatedAt                time.Time      `json:"created_at"`
-	UpdatedAt                time.Time      `json:"updated_at"`
-	DeletedAt                sql.NullTime   `json:"deleted_at"`
-	ClientName               sql.NullString `json:"client_name"`
-	ClientCode               sql.NullString `json:"client_code"`
-	ProjectManagerName       interface{}    `json:"project_manager_name"`
+	ID                         uint64         `json:"id"`
+	PublicID                   []byte         `json:"public_id"`
+	CompanyID                  uint64         `json:"company_id"`
+	ProjectNumber              string         `json:"project_number"`
+	Name                       string         `json:"name"`
+	Description                sql.NullString `json:"description"`
+	ClientID                   sql.NullInt64  `json:"client_id"`
+	ContractType               string         `json:"contract_type"`
+	ContractReference          sql.NullString `json:"contract_reference"`
+	ContractSum                string         `json:"contract_sum"`
+	Currency                   string         `json:"currency"`
+	StartDate                  sql.NullTime   `json:"start_date"`
+	PlannedEndDate             sql.NullTime   `json:"planned_end_date"`
+	ActualEndDate              sql.NullTime   `json:"actual_end_date"`
+	DefectsLiabilityMonths     sql.NullInt32  `json:"defects_liability_months"`
+	RetentionPercent           sql.NullString `json:"retention_percent"`
+	Status                     string         `json:"status"`
+	ProjectManagerUserID       sql.NullInt64  `json:"project_manager_user_id"`
+	ProjectManagerEmployeeID   sql.NullInt64  `json:"project_manager_employee_id"`
+	Region                     sql.NullString `json:"region"`
+	District                   sql.NullString `json:"district"`
+	LocationDescription        sql.NullString `json:"location_description"`
+	Latitude                   sql.NullString `json:"latitude"`
+	Longitude                  sql.NullString `json:"longitude"`
+	CreatedAt                  time.Time      `json:"created_at"`
+	UpdatedAt                  time.Time      `json:"updated_at"`
+	DeletedAt                  sql.NullTime   `json:"deleted_at"`
+	ClientName                 sql.NullString `json:"client_name"`
+	ClientCode                 sql.NullString `json:"client_code"`
+	ProjectManagerUserPublicID interface{}    `json:"project_manager_user_public_id"`
+	ProjectManagerName         interface{}    `json:"project_manager_name"`
 }
 
 func (q *Queries) GetProjectByPublicID(ctx context.Context, arg GetProjectByPublicIDParams) (GetProjectByPublicIDRow, error) {
@@ -557,6 +559,7 @@ func (q *Queries) GetProjectByPublicID(ctx context.Context, arg GetProjectByPubl
 		&i.DeletedAt,
 		&i.ClientName,
 		&i.ClientCode,
+		&i.ProjectManagerUserPublicID,
 		&i.ProjectManagerName,
 	)
 	return i, err
@@ -616,6 +619,30 @@ func (q *Queries) GetProjectMemberByPublicID(ctx context.Context, arg GetProject
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getProjectMemberPublicIDByKey = `-- name: GetProjectMemberPublicIDByKey :one
+SELECT public_id FROM project_members
+WHERE company_id = ? AND project_id = ? AND user_id = ? AND project_role = ?
+`
+
+type GetProjectMemberPublicIDByKeyParams struct {
+	CompanyID   uint64 `json:"company_id"`
+	ProjectID   uint64 `json:"project_id"`
+	UserID      uint64 `json:"user_id"`
+	ProjectRole string `json:"project_role"`
+}
+
+func (q *Queries) GetProjectMemberPublicIDByKey(ctx context.Context, arg GetProjectMemberPublicIDByKeyParams) ([]byte, error) {
+	row := q.db.QueryRowContext(ctx, getProjectMemberPublicIDByKey,
+		arg.CompanyID,
+		arg.ProjectID,
+		arg.UserID,
+		arg.ProjectRole,
+	)
+	var public_id []byte
+	err := row.Scan(&public_id)
+	return public_id, err
 }
 
 const getProjectPhaseByPublicID = `-- name: GetProjectPhaseByPublicID :one
@@ -920,18 +947,32 @@ func (q *Queries) ListProjectPhases(ctx context.Context, arg ListProjectPhasesPa
 const listProjectSites = `-- name: ListProjectSites :many
 
 SELECT id, public_id, company_id, project_id, name, address, district, latitude, longitude, contact_name, contact_phone, is_default_delivery, created_at, updated_at FROM project_sites
-WHERE company_id = ? AND project_id = ?
+WHERE project_sites.company_id = ? AND project_sites.project_id = ?
+  AND (? = 0 OR project_sites.id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.project_id = ?
+      AND ssa.user_id = ?))
 ORDER BY is_default_delivery DESC, name
 `
 
 type ListProjectSitesParams struct {
-	CompanyID uint64 `json:"company_id"`
-	ProjectID uint64 `json:"project_id"`
+	CompanyID      uint64 `json:"company_id"`
+	ProjectID      uint64 `json:"project_id"`
+	ScopeUserID    uint64 `json:"scope_user_id"`
+	ScopeProjectID uint64 `json:"scope_project_id"`
 }
 
 // Sites
 func (q *Queries) ListProjectSites(ctx context.Context, arg ListProjectSitesParams) ([]ProjectSite, error) {
-	rows, err := q.db.QueryContext(ctx, listProjectSites, arg.CompanyID, arg.ProjectID)
+	rows, err := q.db.QueryContext(ctx, listProjectSites,
+		arg.CompanyID,
+		arg.ProjectID,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeProjectID,
+		arg.ScopeUserID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -970,8 +1011,10 @@ func (q *Queries) ListProjectSites(ctx context.Context, arg ListProjectSitesPara
 
 const listProjects = `-- name: ListProjects :many
 
-SELECT p.id, p.public_id, p.company_id, p.project_number, p.name, p.description, p.client_id, p.contract_type, p.contract_reference, p.contract_sum, p.currency, p.start_date, p.planned_end_date, p.actual_end_date, p.defects_liability_months, p.retention_percent, p.status, p.project_manager_user_id, p.project_manager_employee_id, p.region, p.district, p.location_description, p.latitude, p.longitude, p.created_at, p.updated_at, p.deleted_at
+SELECT p.id, p.public_id, p.company_id, p.project_number, p.name, p.description, p.client_id, p.contract_type, p.contract_reference, p.contract_sum, p.currency, p.start_date, p.planned_end_date, p.actual_end_date, p.defects_liability_months, p.retention_percent, p.status, p.project_manager_user_id, p.project_manager_employee_id, p.region, p.district, p.location_description, p.latitude, p.longitude, p.created_at, p.updated_at, p.deleted_at, COALESCE(BIN_TO_UUID(u.public_id), '') AS project_manager_user_public_id,
+       COALESCE(CONCAT(u.first_name, ' ', u.last_name), '') AS project_manager_name
 FROM projects p
+LEFT JOIN users u ON u.id = p.project_manager_user_id
 WHERE p.company_id = ?
   AND p.deleted_at IS NULL
   AND (? = 1
@@ -1002,10 +1045,42 @@ type ListProjectsParams struct {
 	Offset    int32          `json:"offset"`
 }
 
+type ListProjectsRow struct {
+	ID                         uint64         `json:"id"`
+	PublicID                   []byte         `json:"public_id"`
+	CompanyID                  uint64         `json:"company_id"`
+	ProjectNumber              string         `json:"project_number"`
+	Name                       string         `json:"name"`
+	Description                sql.NullString `json:"description"`
+	ClientID                   sql.NullInt64  `json:"client_id"`
+	ContractType               string         `json:"contract_type"`
+	ContractReference          sql.NullString `json:"contract_reference"`
+	ContractSum                string         `json:"contract_sum"`
+	Currency                   string         `json:"currency"`
+	StartDate                  sql.NullTime   `json:"start_date"`
+	PlannedEndDate             sql.NullTime   `json:"planned_end_date"`
+	ActualEndDate              sql.NullTime   `json:"actual_end_date"`
+	DefectsLiabilityMonths     sql.NullInt32  `json:"defects_liability_months"`
+	RetentionPercent           sql.NullString `json:"retention_percent"`
+	Status                     string         `json:"status"`
+	ProjectManagerUserID       sql.NullInt64  `json:"project_manager_user_id"`
+	ProjectManagerEmployeeID   sql.NullInt64  `json:"project_manager_employee_id"`
+	Region                     sql.NullString `json:"region"`
+	District                   sql.NullString `json:"district"`
+	LocationDescription        sql.NullString `json:"location_description"`
+	Latitude                   sql.NullString `json:"latitude"`
+	Longitude                  sql.NullString `json:"longitude"`
+	CreatedAt                  time.Time      `json:"created_at"`
+	UpdatedAt                  time.Time      `json:"updated_at"`
+	DeletedAt                  sql.NullTime   `json:"deleted_at"`
+	ProjectManagerUserPublicID interface{}    `json:"project_manager_user_public_id"`
+	ProjectManagerName         interface{}    `json:"project_manager_name"`
+}
+
 // Phase 4A: projects, sites, members, phases (doc 5.3, 11).
 // The data-scope filter from doc 11 lives in the SQL, not in Go: a caller
 // without projects.view_all only ever rows over projects they belong to.
-func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]Project, error) {
+func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]ListProjectsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listProjects,
 		arg.CompanyID,
 		arg.ViewAll,
@@ -1025,9 +1100,9 @@ func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]P
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Project{}
+	items := []ListProjectsRow{}
 	for rows.Next() {
-		var i Project
+		var i ListProjectsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.PublicID,
@@ -1056,6 +1131,8 @@ func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]P
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.ProjectManagerUserPublicID,
+			&i.ProjectManagerName,
 		); err != nil {
 			return nil, err
 		}
@@ -1070,6 +1147,40 @@ func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]P
 	return items, nil
 }
 
+const reactivateProjectMember = `-- name: ReactivateProjectMember :execrows
+UPDATE project_members
+SET end_date = NULL, start_date = ?, updated_at = NOW(6)
+WHERE company_id = ?
+  AND project_id = ?
+  AND user_id = ?
+  AND project_role = ?
+  AND end_date IS NOT NULL
+`
+
+type ReactivateProjectMemberParams struct {
+	StartDate   sql.NullTime `json:"start_date"`
+	CompanyID   uint64       `json:"company_id"`
+	ProjectID   uint64       `json:"project_id"`
+	UserID      uint64       `json:"user_id"`
+	ProjectRole string       `json:"project_role"`
+}
+
+// (project, user, role) is unique even after a membership ends, so re-adding
+// the same person to the same role reopens the ended row instead of inserting.
+func (q *Queries) ReactivateProjectMember(ctx context.Context, arg ReactivateProjectMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, reactivateProjectMember,
+		arg.StartDate,
+		arg.CompanyID,
+		arg.ProjectID,
+		arg.UserID,
+		arg.ProjectRole,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const removeProjectMember = `-- name: RemoveProjectMember :exec
 DELETE FROM project_members
 WHERE company_id = ? AND id = ?
@@ -1082,6 +1193,25 @@ type RemoveProjectMemberParams struct {
 
 func (q *Queries) RemoveProjectMember(ctx context.Context, arg RemoveProjectMemberParams) error {
 	_, err := q.db.ExecContext(ctx, removeProjectMember, arg.CompanyID, arg.ID)
+	return err
+}
+
+const setProjectManagerUser = `-- name: SetProjectManagerUser :exec
+UPDATE projects
+SET project_manager_user_id = ?, updated_at = NOW(6)
+WHERE company_id = ? AND id = ? AND deleted_at IS NULL
+`
+
+type SetProjectManagerUserParams struct {
+	UserID    sql.NullInt64 `json:"user_id"`
+	CompanyID uint64        `json:"company_id"`
+	ID        uint64        `json:"id"`
+}
+
+// Kept in sync when a project_members row with the project_manager role is
+// added or ended, so the project's manager field always reflects the team.
+func (q *Queries) SetProjectManagerUser(ctx context.Context, arg SetProjectManagerUserParams) error {
+	_, err := q.db.ExecContext(ctx, setProjectManagerUser, arg.UserID, arg.CompanyID, arg.ID)
 	return err
 }
 

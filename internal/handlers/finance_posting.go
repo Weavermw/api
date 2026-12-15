@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +25,8 @@ type financePostingEventSpec struct {
 }
 
 var financePostingEventSpecs = []financePostingEventSpec{
-	{EventType: "supplier_invoice_subtotal", Label: "Supplier invoice subtotal"},
+	{EventType: "supplier_invoice_subtotal", Label: "Supplier invoice subtotal (PO/GRN matched)"},
+	{EventType: "supplier_invoice_service_subtotal", Label: "Supplier invoice service cost"},
 	{EventType: "supplier_invoice_vat_claimable", Label: "Supplier invoice claimable VAT"},
 	{EventType: "supplier_invoice_vat_expense", Label: "Supplier invoice non-claimable VAT"},
 	{EventType: "supplier_invoice_wht", Label: "Supplier invoice withholding"},
@@ -43,7 +45,9 @@ var financePostingEventSpecs = []financePostingEventSpec{
 	{EventType: "payroll_employee_pension", Label: "Payroll employee pension"},
 	{EventType: "payroll_other_deductions", Label: "Payroll other deductions"},
 	{EventType: "payroll_employer_cost", Label: "Payroll employer cost"},
-	{EventType: "payroll_payment", Label: "Payroll payment"},
+	{EventType: "payroll_payment", Label: "Payroll payment", DynamicCredit: true},
+	{EventType: "fleet_fuel_expense", Label: "Fleet fuel expense"},
+	{EventType: "fleet_maintenance_expense", Label: "Fleet maintenance expense"},
 }
 
 type financePostingPayload struct {
@@ -77,6 +81,39 @@ func enqueueFinancePostingEvent(ctx context.Context, q *db.Queries, companyID ui
 	return err
 }
 
+// bankKindDefaultGLCode maps a bank_accounts.account_kind to the seeded chart
+// account used when the account has no explicit GL link.
+var bankKindDefaultGLCode = map[string]string{
+	"bank":         "1020",
+	"mobile_money": "1030",
+	"cash":         "1010",
+	"petty_cash":   "1040",
+}
+
+func defaultGLAccountID(ctx context.Context, q *db.Queries, companyID uint64, code string) (uint64, error) {
+	if code == "" {
+		return 0, nil
+	}
+	account, err := q.GetAccountByCode(ctx, db.GetAccountByCodeParams{CompanyID: companyID, Code: code})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return account.ID, nil
+}
+
+// bankAccountGLAccountID resolves the ledger account a bank/mobile-money/cash
+// account posts through: its linked GL account, else the seeded default for
+// its kind so documents never stall for want of a link.
+func bankAccountGLAccountID(ctx context.Context, q *db.Queries, companyID uint64, bank db.BankAccount) (uint64, error) {
+	if bank.GlAccountID.Valid {
+		return uint64(bank.GlAccountID.Int64), nil
+	}
+	return defaultGLAccountID(ctx, q, companyID, bankKindDefaultGLCode[bank.AccountKind])
+}
+
 func stockLedgerSourceValue(ctx context.Context, q *db.Queries, companyID uint64, sourceType string, sourceID uint64) (decimal.Decimal, error) {
 	costs, err := q.ListStockLedgerCostsBySource(ctx, db.ListStockLedgerCostsBySourceParams{
 		CompanyID: companyID, SourceType: sourceType, SourceID: sourceID,
@@ -101,7 +138,14 @@ func enqueueSupplierInvoicePostingEvents(ctx context.Context, q *db.Queries, inv
 	if !rate.IsPositive() {
 		return errors.New("supplier invoice exchange rate must be positive")
 	}
-	if err := enqueueFinancePostingEvent(ctx, q, invoice.CompanyID, "supplier_invoice_subtotal",
+	// A PO-linked invoice settles the GRNI the goods receipt accrued; an
+	// invoice with no PO is a service/expense purchase and debits cost
+	// directly (doc 6.1). The posting rules decide the exact accounts.
+	subtotalEvent := "supplier_invoice_subtotal"
+	if !invoice.PoID.Valid {
+		subtotalEvent = "supplier_invoice_service_subtotal"
+	}
+	if err := enqueueFinancePostingEvent(ctx, q, invoice.CompanyID, subtotalEvent,
 		"supplier_invoice", invoice.ID, decVal(invoice.Subtotal).Mul(rate), invoice.InvoiceDate,
 		description, actorID, projectID, 0, 0); err != nil {
 		return err
@@ -298,6 +342,93 @@ func (h *ProjectsHandler) UpsertFinancePostingRule(w http.ResponseWriter, r *htt
 		"credit_account_public_id": req.CreditAccountPublicID,
 	})
 	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"event_type": eventType, "status": "active"})
+}
+
+// ListPostingEvents GET /v1/finance/posting-events?status=&limit=&offset=
+// The posting-health view (doc 6.2): every outbox event with its status, so a
+// failed or stuck posting is visible instead of silently missing from the
+// ledger.
+func (h *ProjectsHandler) ListPostingEvents(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	status := strings.TrimSpace(first(r.URL.Query(), "status"))
+	switch status {
+	case "", "pending", "journal_created", "posted", "failed", "skipped":
+	default:
+		httpx.WriteBadRequest(w, "status must be pending, journal_created, posted, failed or skipped")
+		return
+	}
+	limit := int32(50)
+	if raw := strings.TrimSpace(first(r.URL.Query(), "limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = int32(min(n, 200))
+		}
+	}
+	offset := int32(0)
+	if raw := strings.TrimSpace(first(r.URL.Query(), "offset")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			offset = int32(n)
+		}
+	}
+	rows, err := h.q.ListPostingEvents(ctx, db.ListPostingEventsParams{
+		CompanyID: scope.CompanyID, Status: status, Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "posting events: list failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	total, err := h.q.CountPostingEvents(ctx, db.CountPostingEventsParams{
+		CompanyID: scope.CompanyID, Status: status,
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "posting events: count failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	type view struct {
+		ID                 uint64 `json:"id"`
+		EventType          string `json:"event_type"`
+		EventLabel         string `json:"event_label"`
+		SourceType         string `json:"source_type"`
+		SourceID           uint64 `json:"source_id"`
+		Status             string `json:"status"`
+		Error              any    `json:"error"`
+		Attempts           int32  `json:"attempts"`
+		CreatedAt          string `json:"created_at"`
+		JournalPublicID    any    `json:"journal_public_id"`
+		JournalEntryNumber any    `json:"journal_entry_number"`
+	}
+	out := make([]view, 0, len(rows))
+	for _, e := range rows {
+		v := view{
+			ID: e.ID, EventType: e.EventType, SourceType: e.SourceType, SourceID: e.SourceID,
+			Status: e.Status, Attempts: e.Attempts,
+			CreatedAt: e.CreatedAt.Format(time.RFC3339),
+			Error:     nullStr(e.Error),
+		}
+		if spec, ok := financePostingEventSpecFor(e.EventType); ok {
+			v.EventLabel = spec.Label
+		} else {
+			v.EventLabel = e.EventType
+		}
+		if e.JournalEntryNumber.Valid {
+			v.JournalEntryNumber = e.JournalEntryNumber.String
+		}
+		if e.JournalPublicID.Valid {
+			v.JournalPublicID = publicID([]byte(e.JournalPublicID.String))
+		}
+		out = append(out, v)
+	}
+	httpx.WriteSuccess(w, http.StatusOK, map[string]any{
+		"events": out,
+		"pagination": map[string]any{
+			"limit": limit, "offset": offset, "total": total,
+		},
+	})
 }
 
 func (h *ProjectsHandler) resolvePostingAccount(ctx context.Context, companyID uint64, publicID string, dynamic bool) (sql.NullInt64, string, error) {

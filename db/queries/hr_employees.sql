@@ -73,6 +73,8 @@ SELECT e.id, e.public_id, e.employee_number,
        lm.public_id AS manager_public_id,
        CONCAT_WS(' ', lm.first_name, lm.last_name) AS manager_name,
        e.worker_type, e.status, e.hire_date, e.termination_date, e.termination_reason,
+       e.payment_method, e.mobile_operator, e.mobile_account_name, e.mobile_phone,
+       e.bank_name, e.bank_account_name, e.bank_account_number,
        e.notes, e.created_at, e.updated_at,
        uu.email AS linked_user_email, uu.public_id AS user_public_id
 FROM employees e
@@ -124,7 +126,10 @@ INSERT INTO employees (
   passport_number, tpin, phone, alt_phone, email,
   address_line, city, district, region, photo_file_id,
   user_id, line_manager_id, department_id, position_id,
-  worker_type, status, hire_date, notes, created_by_user_id)
+  worker_type, status, hire_date, notes,
+  payment_method, mobile_operator, mobile_account_name, mobile_phone,
+  bank_name, bank_account_name, bank_account_number,
+  created_by_user_id)
 VALUES (
   sqlc.arg('public_id'), sqlc.arg('company_id'), sqlc.arg('employee_number'),
   sqlc.arg('first_name'), sqlc.narg('middle_name'), sqlc.arg('last_name'), sqlc.narg('preferred_name'),
@@ -133,7 +138,10 @@ VALUES (
   sqlc.narg('passport_number'), sqlc.narg('tpin'), sqlc.narg('phone'), sqlc.narg('alt_phone'), sqlc.narg('email'),
   sqlc.narg('address_line'), sqlc.narg('city'), sqlc.narg('district'), sqlc.narg('region'), sqlc.narg('photo_file_id'),
   sqlc.narg('user_id'), sqlc.narg('line_manager_id'), sqlc.narg('department_id'), sqlc.narg('position_id'),
-  sqlc.arg('worker_type'), sqlc.arg('status'), sqlc.arg('hire_date'), sqlc.narg('notes'), sqlc.narg('created_by_user_id'));
+  sqlc.arg('worker_type'), sqlc.arg('status'), sqlc.arg('hire_date'), sqlc.narg('notes'),
+  sqlc.narg('payment_method'), sqlc.narg('mobile_operator'), sqlc.narg('mobile_account_name'),
+  sqlc.narg('mobile_phone'), sqlc.narg('bank_name'), sqlc.narg('bank_account_name'),
+  sqlc.narg('bank_account_number'), sqlc.narg('created_by_user_id'));
 
 -- A whole-row write, merged in Go from the loaded record and the PATCH body. This
 -- is deliberate rather than a set of per-column UPDATEs: an employee edit touches
@@ -168,6 +176,13 @@ SET first_name = sqlc.arg('first_name'),
     department_id = sqlc.narg('department_id'),
     position_id = sqlc.narg('position_id'),
     worker_type = sqlc.arg('worker_type'),
+    payment_method = sqlc.narg('payment_method'),
+    mobile_operator = sqlc.narg('mobile_operator'),
+    mobile_account_name = sqlc.narg('mobile_account_name'),
+    mobile_phone = sqlc.narg('mobile_phone'),
+    bank_name = sqlc.narg('bank_name'),
+    bank_account_name = sqlc.narg('bank_account_name'),
+    bank_account_number = sqlc.narg('bank_account_number'),
     notes = sqlc.narg('notes'),
     updated_at = NOW(6)
 WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id');

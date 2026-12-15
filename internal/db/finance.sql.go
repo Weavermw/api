@@ -182,6 +182,24 @@ func (q *Queries) CountPostedEntriesInPeriod(ctx context.Context, arg CountPoste
 	return count, err
 }
 
+const countPostingEvents = `-- name: CountPostingEvents :one
+SELECT COUNT(*) FROM posting_events pe
+WHERE pe.company_id = ?
+  AND (? = '' OR pe.status = ?)
+`
+
+type CountPostingEventsParams struct {
+	CompanyID uint64 `json:"company_id"`
+	Status    string `json:"status"`
+}
+
+func (q *Queries) CountPostingEvents(ctx context.Context, arg CountPostingEventsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPostingEvents, arg.CompanyID, arg.Status, arg.Status)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createAccount = `-- name: CreateAccount :execresult
 INSERT INTO accounts (public_id, company_id, code, name, account_type, account_subtype,
     parent_id, normal_balance, report_group, is_control_account, control_type,
@@ -2224,8 +2242,87 @@ func (q *Queries) ListPendingPostingEvents(ctx context.Context, limit int32) ([]
 	return items, nil
 }
 
+const listPostingEvents = `-- name: ListPostingEvents :many
+SELECT pe.id, pe.event_type, pe.source_type, pe.source_id, pe.status,
+       pe.error, pe.attempts, pe.created_at, pe.processed_at,
+       je.public_id AS journal_public_id, je.entry_number AS journal_entry_number
+FROM posting_events pe
+LEFT JOIN journal_entries je ON je.company_id = pe.company_id AND je.id = pe.journal_entry_id
+WHERE pe.company_id = ?
+  AND (? = '' OR pe.status = ?)
+ORDER BY pe.id DESC
+LIMIT ? OFFSET ?
+`
+
+type ListPostingEventsParams struct {
+	CompanyID uint64 `json:"company_id"`
+	Status    string `json:"status"`
+	Limit     int32  `json:"limit"`
+	Offset    int32  `json:"offset"`
+}
+
+type ListPostingEventsRow struct {
+	ID                 uint64         `json:"id"`
+	EventType          string         `json:"event_type"`
+	SourceType         string         `json:"source_type"`
+	SourceID           uint64         `json:"source_id"`
+	Status             string         `json:"status"`
+	Error              sql.NullString `json:"error"`
+	Attempts           int32          `json:"attempts"`
+	CreatedAt          time.Time      `json:"created_at"`
+	ProcessedAt        sql.NullTime   `json:"processed_at"`
+	JournalPublicID    sql.NullString `json:"journal_public_id"`
+	JournalEntryNumber sql.NullString `json:"journal_entry_number"`
+}
+
+func (q *Queries) ListPostingEvents(ctx context.Context, arg ListPostingEventsParams) ([]ListPostingEventsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPostingEvents,
+		arg.CompanyID,
+		arg.Status,
+		arg.Status,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPostingEventsRow{}
+	for rows.Next() {
+		var i ListPostingEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventType,
+			&i.SourceType,
+			&i.SourceID,
+			&i.Status,
+			&i.Error,
+			&i.Attempts,
+			&i.CreatedAt,
+			&i.ProcessedAt,
+			&i.JournalPublicID,
+			&i.JournalEntryNumber,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPostingRules = `-- name: ListPostingRules :many
-SELECT id, company_id, event_type, condition_json, debit_account_id, credit_account_id, amount_source, is_active, created_at, updated_at FROM posting_rules WHERE company_id = ? AND (? = '' OR event_type = ?) AND is_active = 1
+SELECT id, company_id, event_type, COALESCE(condition_json, 'null') AS condition_json,
+       debit_account_id, credit_account_id, amount_source, is_active, created_at, updated_at
+FROM posting_rules
+WHERE company_id = ?
+  AND (? = '' OR event_type = ?)
+  AND is_active = 1
 `
 
 type ListPostingRulesParams struct {
@@ -2673,6 +2770,17 @@ func (q *Queries) ReleaseApprovedPaymentBatch(ctx context.Context, arg ReleaseAp
 		arg.CompanyID,
 		arg.ID,
 	)
+}
+
+const retryAllFailedPostingEventsForCompany = `-- name: RetryAllFailedPostingEventsForCompany :exec
+UPDATE posting_events
+SET status = 'pending', journal_entry_id = NULL, error = NULL, processed_at = NULL
+WHERE company_id = ? AND status = 'failed'
+`
+
+func (q *Queries) RetryAllFailedPostingEventsForCompany(ctx context.Context, companyID uint64) error {
+	_, err := q.db.ExecContext(ctx, retryAllFailedPostingEventsForCompany, companyID)
+	return err
 }
 
 const retryFailedPostingEventsForRule = `-- name: RetryFailedPostingEventsForRule :exec

@@ -722,6 +722,8 @@ func (h *CompanyHandler) AdminUpdatePlanPricing(w http.ResponseWriter, r *http.R
 		PriceMWK         string          `json:"price_mwk"`
 		PrepaidDiscounts json.RawMessage `json:"prepaid_discounts"`
 		IsActive         *bool           `json:"is_active"`
+		MaxUsers         *uint32         `json:"max_users"`
+		MaxProjects      *uint32         `json:"max_projects"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
@@ -768,10 +770,27 @@ func (h *CompanyHandler) AdminUpdatePlanPricing(w http.ResponseWriter, r *http.R
 				return err
 			}
 		}
-		return q.UpdatePlanPricing(ctx, db.UpdatePlanPricingParams{
+		if err := q.UpdatePlanPricing(ctx, db.UpdatePlanPricingParams{
 			PriceMwk: price, PrepaidDiscounts: discounts, PricingVersion: version,
 			IsActive: active, Code: code,
-		})
+		}); err != nil {
+			return err
+		}
+		if req.MaxUsers != nil || req.MaxProjects != nil {
+			maxUsers, maxProjects := plan.MaxUsers, plan.MaxProjects
+			if req.MaxUsers != nil {
+				maxUsers = *req.MaxUsers
+			}
+			if req.MaxProjects != nil {
+				maxProjects = *req.MaxProjects
+			}
+			if err := q.UpdatePlanLimits(ctx, db.UpdatePlanLimitsParams{
+				MaxUsers: maxUsers, MaxProjects: maxProjects, Code: code,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "update plan pricing", "error", err)
@@ -832,6 +851,15 @@ func (h *CompanyHandler) requirePlatformAdmin(w http.ResponseWriter, r *http.Req
 		return false
 	}
 	return true
+}
+
+// PublicConfig serves deployment-level public settings the clients need:
+// currently the public website URL used for billing and renewal links.
+// GET /v1/public/config
+func (h *CompanyHandler) PublicConfig(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteSuccess(w, http.StatusOK, map[string]any{
+		"web_url": strings.TrimRight(os.Getenv("PUBLIC_WEB_URL"), "/"),
+	})
 }
 
 // PublicPlans serves the plan catalogue + payment instructions to the website
@@ -1325,6 +1353,10 @@ func (h *CompanyHandler) AdminSubscriptions(w http.ResponseWriter, r *http.Reque
 			"plan_name":            s.PlanName,
 			"plan_code":            s.PlanCode,
 			"price_mwk":            s.PriceMwk,
+			"plan_max_users":       s.PlanMaxUsers,
+			"plan_max_projects":    s.PlanMaxProjects,
+			"max_users_override":   nullInt32(s.MaxUsersOverride),
+			"max_projects_override": nullInt32(s.MaxProjectsOverride),
 			"status":               s.Status,
 			"paid_until":           nullTimeRFC3339(s.PaidUntil),
 			"trial_ends_at":        nullTimeRFC3339(s.TrialEndsAt),
@@ -1489,6 +1521,61 @@ func (h *CompanyHandler) AdminSwitchSubscription(w http.ResponseWriter, r *http.
 		"plan":      plan.Name,
 		"plan_code": plan.Code,
 	})
+}
+
+// AdminUpdateCompanyLimits sets per-company overrides for the plan's user and
+// project caps — for comped or negotiated accounts that should not force a plan
+// change. The pair is replaced as a whole: a null (or absent) value clears that
+// override so the company inherits the plan again, and 0 means unlimited.
+// PUT /v1/admin/companies/{public_id}/limits  {"max_users":50,"max_projects":null}
+func (h *CompanyHandler) AdminUpdateCompanyLimits(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if !h.requirePlatformAdmin(w, r) {
+		return
+	}
+	pid, ok := parsePublicID(w, r.PathValue("public_id"))
+	if !ok {
+		return
+	}
+	company, err := h.q.GetCompanyByPublicID(ctx, pid)
+	if err != nil {
+		httpx.WriteNotFound(w, "company")
+		return
+	}
+	var req struct {
+		MaxUsers    *uint32 `json:"max_users"`
+		MaxProjects *uint32 `json:"max_projects"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	for _, v := range []*uint32{req.MaxUsers, req.MaxProjects} {
+		if v != nil && *v > math.MaxInt32 {
+			httpx.WriteBadRequest(w, "limit values must be 2,147,483,647 or less")
+			return
+		}
+	}
+	if err := h.q.UpdateCompanyPlanLimits(ctx, db.UpdateCompanyPlanLimitsParams{
+		MaxUsersOverride:    uint32PtrToNullInt32(req.MaxUsers),
+		MaxProjectsOverride: uint32PtrToNullInt32(req.MaxProjects),
+		ID:                  company.ID,
+	}); err != nil {
+		slog.ErrorContext(ctx, "admin update company limits", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	httpx.WriteSuccess(w, http.StatusOK, map[string]any{
+		"message":          "company limits updated",
+		"max_users":        nullInt32(uint32PtrToNullInt32(req.MaxUsers)),
+		"max_projects":     nullInt32(uint32PtrToNullInt32(req.MaxProjects)),
+	})
+}
+
+func uint32PtrToNullInt32(v *uint32) sql.NullInt32 {
+	if v == nil {
+		return sql.NullInt32{}
+	}
+	return sql.NullInt32{Int32: int32(*v), Valid: true}
 }
 
 // ---------------------------------------------------------------------------

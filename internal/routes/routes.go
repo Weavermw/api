@@ -47,7 +47,7 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"service":"buildflow-api","status":"ok"}`))
+		_, _ = w.Write([]byte(`{"service":"weaver360-api","status":"ok"}`))
 	})
 
 	// --- Public ---------------------------------------------------------------
@@ -59,6 +59,7 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	mux.HandleFunc("POST /v1/auth/register-company", h.Company.RegisterCompany)
 	mux.HandleFunc("POST /v1/demo-requests", h.Company.SubmitDemoRequest)
 	mux.HandleFunc("GET /v1/public/billing", h.Company.PublicBilling)
+	mux.HandleFunc("GET /v1/public/config", h.Company.PublicConfig)
 	mux.HandleFunc("GET /v1/subscription/payments/gateway/callback", h.Company.GatewayCallback)
 	mux.HandleFunc("POST /v1/auth/forgot-password", h.Auth.ForgotPassword)
 	mux.HandleFunc("POST /v1/auth/reset-password", h.Auth.ResetPassword)
@@ -79,6 +80,8 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	// --- Company --------------------------------------------------------------
 	protect(mux, authMiddleware, permissions, "GET", "/v1/company", rbac.CompanyView, h.Company.GetCompany)
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/company", rbac.CompanyUpdate, h.Company.UpdateCompany)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/company/logo", rbac.CompanyUpdate, h.Company.UploadCompanyLogo)
+	protect(mux, authMiddleware, permissions, "DELETE", "/v1/company/logo", rbac.CompanyUpdate, h.Company.DeleteCompanyLogo)
 	protect(mux, authMiddleware, permissions, "DELETE", "/v1/company", rbac.CompanyDelete, h.Company.CloseCompany)
 	protect(mux, authMiddleware, permissions, "GET", "/v1/company/settings", rbac.CompanyView, h.Company.GetSettings)
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/company/settings", rbac.CompanyUpdate, h.Company.UpdateSettings)
@@ -88,6 +91,7 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "POST", "/v1/users/members", rbac.UsersInvite, h.Users.AddMember)
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/users/members/{public_id}", rbac.UsersUpdate, h.Users.UpdateMember)
 	protect(mux, authMiddleware, permissions, "DELETE", "/v1/users/members/{public_id}", rbac.UsersRemove, h.Users.RemoveMember)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/users/members/{public_id}/reset-password", rbac.UsersUpdate, h.Users.ResetMemberPassword)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/users/invite", rbac.UsersInvite, h.Invitations.InviteUser)
 	protect(mux, authMiddleware, permissions, "GET", "/v1/invitations", rbac.UsersView, h.Invitations.ListInvitations)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/invitations/{public_id}/revoke", rbac.UsersInvite, h.Invitations.RevokeInvitation)
@@ -116,6 +120,7 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	mux.Handle("POST /v1/admin/payments/{public_id}/resend-invoice", authMiddleware.Required(http.HandlerFunc(h.Company.AdminResendInvoice)))
 	mux.Handle("POST /v1/admin/payments/{public_id}/cancel", authMiddleware.Required(http.HandlerFunc(h.Company.AdminCancelPayment)))
 	mux.Handle("POST /v1/admin/companies/{public_id}/subscription", authMiddleware.Required(http.HandlerFunc(h.Company.AdminSwitchSubscription)))
+	mux.Handle("PUT /v1/admin/companies/{public_id}/limits", authMiddleware.Required(http.HandlerFunc(h.Company.AdminUpdateCompanyLimits)))
 	mux.Handle("GET /v1/admin/payment-settings", authMiddleware.Required(http.HandlerFunc(h.Company.AdminGetPaymentSettings)))
 	mux.Handle("PUT /v1/admin/payment-settings", authMiddleware.Required(http.HandlerFunc(h.Company.AdminUpdatePaymentSettings)))
 	mux.Handle("PUT /v1/admin/plans/{code}", authMiddleware.Required(http.HandlerFunc(h.Company.AdminUpdatePlanPricing)))
@@ -137,7 +142,7 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 
 	// --- Phase 2: Documents --------------------------------------------------
 	// Document types
-	protect(mux, authMiddleware, permissions, "GET", "/v1/document-types", rbac.DocumentsView, h.DocumentTypes.ListDocumentTypes)
+	protectAny(mux, authMiddleware, permissions, "GET", "/v1/document-types", []string{rbac.DocumentsView, rbac.SitesView}, h.DocumentTypes.ListDocumentTypes)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/document-types", rbac.DocumentsManageTypes, h.DocumentTypes.CreateDocumentType)
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/document-types/{public_id}", rbac.DocumentsManageTypes, h.DocumentTypes.UpdateDocumentType)
 	protect(mux, authMiddleware, permissions, "GET", "/v1/document-types/{public_id}/preview-number", rbac.DocumentsManageTypes, h.DocumentTypes.PreviewNumber)
@@ -277,7 +282,9 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/payroll/runs/{public_id}/calculate", rbac.HRPayrollRun, h.HR.CalculatePayrollRun)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/payroll/runs/{public_id}/approve", rbac.HRPayrollApprove, h.HR.ApprovePayrollRun)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/payroll/runs/{public_id}/pay", rbac.HRPayrollPay, h.HR.MarkPayrollRunPaid)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/payroll/runs/{public_id}/payment-account", rbac.HRPayrollPay, h.HR.SetPayrollPaymentAccount)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/payroll/runs/{public_id}/cancel", rbac.HRPayrollRun, h.HR.CancelPayrollRun)
+	protect(mux, authMiddleware, permissions, "DELETE", "/v1/hr/payroll/runs/{public_id}", rbac.HRPayrollRun, h.HR.DeletePayrollRun)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/hr/pay-setups/{public_id}/cancel", rbac.HRPayManage, h.HR.CancelPaySetup)
 
 	// Statutory tax tables (platform-managed) and the pay estimate that mirrors
@@ -294,6 +301,33 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "GET", "/v1/hr/leave-types/{public_id}", rbac.HRLeaveView, h.HR.GetLeaveType)
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/hr/leave-types/{public_id}", rbac.HRSettingsManage, h.HR.UpdateLeaveType)
 
+	// --- Fleet: vehicles, fuel logs, maintenance logs ------------------------
+	//
+	// fleet.view reads the register and the logs; fleet.manage writes them and
+	// submits them into the approval engine. Approval itself is not a fleet
+	// permission - the seeded approval rules route fuel and maintenance spend
+	// to the approver roles, and the outcome handlers post the finance events.
+
+	// Vehicles
+	protect(mux, authMiddleware, permissions, "GET", "/v1/fleet/vehicles", rbac.FleetView, h.Projects.ListVehicles)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/fleet/vehicles", rbac.FleetManage, h.Projects.CreateVehicle)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/fleet/vehicles/{public_id}", rbac.FleetView, h.Projects.GetVehicle)
+	protect(mux, authMiddleware, permissions, "PATCH", "/v1/fleet/vehicles/{public_id}", rbac.FleetManage, h.Projects.UpdateVehicle)
+
+	// Fuel logs: draft -> submit -> approval -> posted (finance event)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/fleet/fuel-logs", rbac.FleetView, h.Projects.ListFuelLogs)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/fleet/fuel-logs", rbac.FleetManage, h.Projects.CreateFuelLog)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/fleet/fuel-logs/{public_id}", rbac.FleetView, h.Projects.GetFuelLog)
+	protect(mux, authMiddleware, permissions, "DELETE", "/v1/fleet/fuel-logs/{public_id}", rbac.FleetManage, h.Projects.DeleteFuelLog)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/fleet/fuel-logs/{public_id}/submit", rbac.FleetManage, h.Projects.SubmitFuelLog)
+
+	// Maintenance logs: same lifecycle as fuel
+	protect(mux, authMiddleware, permissions, "GET", "/v1/fleet/maintenance-logs", rbac.FleetView, h.Projects.ListMaintenanceLogs)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/fleet/maintenance-logs", rbac.FleetManage, h.Projects.CreateMaintenanceLog)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/fleet/maintenance-logs/{public_id}", rbac.FleetView, h.Projects.GetMaintenanceLog)
+	protect(mux, authMiddleware, permissions, "DELETE", "/v1/fleet/maintenance-logs/{public_id}", rbac.FleetManage, h.Projects.DeleteMaintenanceLog)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/fleet/maintenance-logs/{public_id}/submit", rbac.FleetManage, h.Projects.SubmitMaintenanceLog)
+
 	// --- Phase 4A: clients, suppliers, projects, catalog, approvals ---------
 	//
 	// The handlers enforce their own finer rules (bank-number reads, approval
@@ -301,7 +335,7 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	// matrix entry answers, mirroring doc 12.
 
 	// Units of measure
-	protect(mux, authMiddleware, permissions, "GET", "/v1/catalog/units", rbac.CatalogView, h.Projects.ListUnits)
+	protectAny(mux, authMiddleware, permissions, "GET", "/v1/catalog/units", []string{rbac.CatalogView, rbac.SitesView}, h.Projects.ListUnits)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/catalog/units", rbac.CatalogManage, h.Projects.CreateUnit)
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/catalog/units/{public_id}", rbac.CatalogManage, h.Projects.UpdateUnit)
 
@@ -356,6 +390,11 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "POST", "/v1/projects/{public_id}/sites", rbac.ProjectsUpdate, h.Projects.CreateProjectSite)
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/projects/{public_id}/sites/{site_public_id}", rbac.ProjectsUpdate, h.Projects.UpdateProjectSite)
 	protect(mux, authMiddleware, permissions, "DELETE", "/v1/projects/{public_id}/sites/{site_public_id}", rbac.ProjectsUpdate, h.Projects.DeleteProjectSite)
+	// Company-wide site picker for site staff - scoped to their assignments.
+	protect(mux, authMiddleware, permissions, "GET", "/v1/sites", rbac.SitesView, h.Projects.ListCompanySites)
+	// Company-wide site reports list for the Reports module - reviewer roles
+	// only (sites.reports.view); site staff file reports but don't review them.
+	protect(mux, authMiddleware, permissions, "GET", "/v1/site-reports", rbac.SitesReportsView, h.Projects.ListCompanySiteReports)
 	// Field operations tied to a project and one of its registered sites.
 	protect(mux, authMiddleware, permissions, "GET", "/v1/projects/{public_id}/site-requests", rbac.SitesView, h.Projects.ListSiteRequests)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/projects/{public_id}/site-requests", rbac.SiteRequestsCreate, h.Projects.CreateSiteRequest)
@@ -554,16 +593,22 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	// gated by procurement.reports and boq.view_rates inside the handlers.
 	protect(mux, authMiddleware, permissions, "GET", "/v1/procurement/reports/{name}", rbac.ProcurementReports, h.Projects.ProcurementReport)
 
-	// Approval eligibility is still checked against each frozen step. Site-only
-	// approvers can use the inbox without gaining access to other entity types.
-	protectAny(mux, authMiddleware, permissions, "GET", "/v1/approvals/inbox", []string{rbac.ProcurementView, rbac.SiteRequestsApprove, rbac.TendersView, rbac.TendersManage, rbac.TendersApprove}, h.Projects.ListApprovalInbox)
-	protectAny(mux, authMiddleware, permissions, "GET", "/v1/approvals/{public_id}", []string{rbac.ProcurementView, rbac.SiteRequestsApprove, rbac.TendersView, rbac.TendersManage, rbac.TendersApprove}, h.Projects.GetApprovalRequest)
-	protectAny(mux, authMiddleware, permissions, "POST", "/v1/approvals/{public_id}/approve", []string{rbac.ProcurementView, rbac.SiteRequestsApprove, rbac.TendersApprove}, h.Projects.ApproveDecision)
-	protectAny(mux, authMiddleware, permissions, "POST", "/v1/approvals/{public_id}/reject", []string{rbac.ProcurementView, rbac.SiteRequestsApprove, rbac.TendersApprove}, h.Projects.RejectDecision)
+	// Approval eligibility is still checked against each frozen step. Every
+	// entity family that can raise an approval request is listed here so a
+	// specialist approver (payroll, fleet, BOQ) reaches the inbox; the handler
+	// then narrows the list to the entity types their permissions cover.
+	approvalInboxPerms := []string{
+		rbac.ProcurementView, rbac.SiteRequestsApprove, rbac.TendersView, rbac.TendersManage, rbac.TendersApprove,
+		rbac.BOQApprove, rbac.HRPayrollApprove, rbac.HRPayrollPay, rbac.FleetView, rbac.FleetManage,
+	}
+	protectAny(mux, authMiddleware, permissions, "GET", "/v1/approvals/inbox", approvalInboxPerms, h.Projects.ListApprovalInbox)
+	protectAny(mux, authMiddleware, permissions, "GET", "/v1/approvals/{public_id}", approvalInboxPerms, h.Projects.GetApprovalRequest)
+	protectAny(mux, authMiddleware, permissions, "POST", "/v1/approvals/{public_id}/approve", approvalInboxPerms, h.Projects.ApproveDecision)
+	protectAny(mux, authMiddleware, permissions, "POST", "/v1/approvals/{public_id}/reject", approvalInboxPerms, h.Projects.RejectDecision)
 	// Return for changes (doc 3.4): the third decision, same eligibility as
 	// approve/reject.
-	protectAny(mux, authMiddleware, permissions, "POST", "/v1/approvals/{public_id}/return", []string{rbac.ProcurementView, rbac.SiteRequestsApprove, rbac.TendersApprove}, h.Projects.ReturnApprovalDecision)
-	protectAny(mux, authMiddleware, permissions, "POST", "/v1/approvals/{public_id}/cancel", []string{rbac.ProcurementView, rbac.SiteRequestsCreate, rbac.SiteReportsCreate, rbac.SiteRequestsApprove, rbac.TendersManage, rbac.TendersApprove}, h.Projects.CancelApproval)
+	protectAny(mux, authMiddleware, permissions, "POST", "/v1/approvals/{public_id}/return", approvalInboxPerms, h.Projects.ReturnApprovalDecision)
+	protectAny(mux, authMiddleware, permissions, "POST", "/v1/approvals/{public_id}/cancel", append(append([]string{}, approvalInboxPerms...), rbac.SiteRequestsCreate, rbac.SiteReportsCreate, rbac.TendersManage), h.Projects.CancelApproval)
 	protect(mux, authMiddleware, permissions, "GET", "/v1/approval-rules", rbac.ProcurementSettings, h.Projects.ListApprovalRules)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/approval-rules", rbac.ProcurementSettings, h.Projects.CreateApprovalRule)
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/approval-rules/{public_id}", rbac.ProcurementSettings, h.Projects.UpdateApprovalRule)
@@ -636,6 +681,7 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/finance/accounts/{public_id}", rbac.FinanceAccountsManage, h.Projects.UpdateAccount)
 	protect(mux, authMiddleware, permissions, "GET", "/v1/finance/posting-rules", rbac.FinanceView, h.Projects.ListFinancePostingRules)
 	protect(mux, authMiddleware, permissions, "PUT", "/v1/finance/posting-rules/{event_type}", rbac.FinanceAccountsManage, h.Projects.UpsertFinancePostingRule)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/finance/posting-events", rbac.FinanceView, h.Projects.ListPostingEvents)
 	protect(mux, authMiddleware, permissions, "GET", "/v1/finance/fiscal-years", rbac.FinanceView, h.Projects.ListFiscalYears)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/finance/fiscal-years", rbac.FinanceAccountsManage, h.Projects.CreateFiscalYear)
 	protect(mux, authMiddleware, permissions, "GET", "/v1/finance/periods", rbac.FinanceView, h.Projects.ListAccountingPeriods)
@@ -661,6 +707,7 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "POST", "/v1/finance/client-invoices/{public_id}/issue", rbac.FinanceInvoiceIssue, h.Projects.IssueClientInvoice)
 	protect(mux, authMiddleware, permissions, "GET", "/v1/finance/receipts", rbac.FinanceReceiptRecord, h.Projects.ListClientReceipts)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/finance/receipts", rbac.FinanceReceiptRecord, h.Projects.CreateClientReceipt)
+	protectAny(mux, authMiddleware, permissions, "GET", "/v1/finance/payroll-runs", []string{rbac.HRPayrollPay, rbac.HRPayrollView}, h.Projects.ListFinancePayrollRuns)
 }
 
 // protect mounts one permission-guarded route.

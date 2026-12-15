@@ -49,6 +49,7 @@ type projectView struct {
 	RetentionPercent       any    `json:"retention_percent"`
 	Status                 string `json:"status"`
 	ProjectManagerUserID   any    `json:"project_manager_user_id"`
+	ProjectManagerPublicID any    `json:"project_manager_user_public_id"`
 	ProjectManagerName     any    `json:"project_manager_name"`
 	Region                 any    `json:"region"`
 	District               any    `json:"district"`
@@ -60,7 +61,11 @@ type projectView struct {
 }
 
 func projectRowToView(p db.GetProjectByPublicIDRow) projectView {
-	managerName, _ := p.ProjectManagerName.(string)
+	managerName := textAny(p.ProjectManagerName)
+	var managerPublicID any
+	if p.ProjectManagerUserPublicID != "" {
+		managerPublicID = p.ProjectManagerUserPublicID
+	}
 	return projectView{
 		PublicID:               publicID(p.PublicID),
 		ProjectNumber:          p.ProjectNumber,
@@ -79,6 +84,7 @@ func projectRowToView(p db.GetProjectByPublicIDRow) projectView {
 		RetentionPercent:       nullStr(p.RetentionPercent),
 		Status:                 p.Status,
 		ProjectManagerUserID:   nullInt(p.ProjectManagerUserID),
+		ProjectManagerPublicID: managerPublicID,
 		ProjectManagerName:     strings.TrimSpace(managerName),
 		Region:                 nullStr(p.Region),
 		District:               nullStr(p.District),
@@ -90,7 +96,12 @@ func projectRowToView(p db.GetProjectByPublicIDRow) projectView {
 	}
 }
 
-func projectToView(p db.Project) projectView {
+func projectListRowToView(p db.ListProjectsRow) projectView {
+	managerName := textAny(p.ProjectManagerName)
+	var managerPublicID any
+	if p.ProjectManagerUserPublicID != "" {
+		managerPublicID = p.ProjectManagerUserPublicID
+	}
 	return projectView{
 		PublicID:               publicID(p.PublicID),
 		ProjectNumber:          p.ProjectNumber,
@@ -107,6 +118,8 @@ func projectToView(p db.Project) projectView {
 		RetentionPercent:       nullStr(p.RetentionPercent),
 		Status:                 p.Status,
 		ProjectManagerUserID:   nullInt(p.ProjectManagerUserID),
+		ProjectManagerPublicID: managerPublicID,
+		ProjectManagerName:     strings.TrimSpace(managerName),
 		Region:                 nullStr(p.Region),
 		District:               nullStr(p.District),
 		LocationDescription:    nullStr(p.LocationDescription),
@@ -219,7 +232,7 @@ func (h *ProjectsHandler) ListProjects(w http.ResponseWriter, r *http.Request) {
 
 	views := make([]projectView, 0, len(rows))
 	for _, row := range rows {
-		view := projectToView(row)
+		view := projectListRowToView(row)
 		if err := h.populateProjectClient(ctx, scope.CompanyID, row.ClientID, &view); err != nil {
 			slog.ErrorContext(ctx, "list projects: client lookup failed", "error", err)
 			httpx.WriteInternalError(w)
@@ -380,13 +393,16 @@ func (h *ProjectsHandler) CreateProject(w http.ResponseWriter, r *http.Request) 
 			} else {
 				return err
 			}
-		} else if subscription.PlanMaxProjects > 0 {
-			live, err := q.CountProjectsForPlanLimit(ctx, scope.CompanyID)
-			if err != nil {
-				return err
-			}
-			if live >= int64(subscription.PlanMaxProjects) {
-				return errPlanProjectLimit
+		} else {
+			maxProjects := effectivePlanCap(subscription.PlanMaxProjects, subscription.CompanyMaxProjectsOverride)
+			if maxProjects > 0 {
+				live, err := q.CountProjectsForPlanLimit(ctx, scope.CompanyID)
+				if err != nil {
+					return err
+				}
+				if live >= int64(maxProjects) {
+					return errPlanProjectLimit
+				}
 			}
 		}
 
@@ -724,7 +740,11 @@ func (h *ProjectsHandler) ListProjectSites(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	rows, err := h.q.ListProjectSites(ctx, db.ListProjectSitesParams{CompanyID: scope.CompanyID, ProjectID: project.ID})
+	scopeUID, _, ok := h.siteScope(ctx, w, scope, project)
+	if !ok {
+		return
+	}
+	rows, err := h.q.ListProjectSites(ctx, db.ListProjectSitesParams{CompanyID: scope.CompanyID, ProjectID: project.ID, ScopeUserID: scopeUID, ScopeProjectID: project.ID})
 	if err != nil {
 		slog.ErrorContext(ctx, "list sites: query failed", "error", err)
 		httpx.WriteInternalError(w)
@@ -733,6 +753,73 @@ func (h *ProjectsHandler) ListProjectSites(w http.ResponseWriter, r *http.Reques
 	views := make([]projectSiteView, 0, len(rows))
 	for _, s := range rows {
 		views = append(views, siteToView(s))
+	}
+	httpx.WriteSuccess(w, http.StatusOK, map[string]any{"sites": views})
+}
+
+// companySiteView is one row of GET /v1/sites: a site plus the project it
+// belongs to, so site staff can build pickers without projects.view.
+type companySiteView struct {
+	PublicID          string `json:"public_id"`
+	Name              string `json:"name"`
+	Address           any    `json:"address"`
+	District          any    `json:"district"`
+	Latitude          any    `json:"latitude"`
+	Longitude         any    `json:"longitude"`
+	ContactName       any    `json:"contact_name"`
+	ContactPhone      any    `json:"contact_phone"`
+	IsDefaultDelivery bool   `json:"is_default_delivery"`
+	ProjectPublicID   string `json:"project_public_id"`
+	ProjectName       string `json:"project_name"`
+}
+
+// ListCompanySites GET /v1/sites returns every site the caller may work on,
+// scoped to their site-staff assignments when they have any. It exists so
+// site roles (clerk, engineer, storekeeper) can populate site pickers without
+// holding projects.view.
+func (h *ProjectsHandler) ListCompanySites(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+
+	var scopeUID uint64
+	if !h.callerHas(ctx, rbac.ProjectsViewAll) && !h.callerHas(ctx, rbac.SitesStaffManage) {
+		ids, err := h.q.ListCallerAllAssignedSiteIDs(ctx, db.ListCallerAllAssignedSiteIDsParams{
+			CompanyID: scope.CompanyID, UserID: scope.UserID,
+		})
+		if err != nil {
+			slog.ErrorContext(ctx, "list company sites: scope query failed", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		}
+		if len(ids) > 0 {
+			scopeUID = scope.UserID
+		}
+	}
+
+	rows, err := h.q.ListCompanySites(ctx, db.ListCompanySitesParams{CompanyID: scope.CompanyID, ScopeUserID: scopeUID})
+	if err != nil {
+		slog.ErrorContext(ctx, "list company sites: query failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	views := make([]companySiteView, 0, len(rows))
+	for _, s := range rows {
+		views = append(views, companySiteView{
+			PublicID:          s.SitePublicID,
+			Name:              s.Name,
+			Address:           nullStr(s.Address),
+			District:          nullStr(s.District),
+			Latitude:          nullStr(s.Latitude),
+			Longitude:         nullStr(s.Longitude),
+			ContactName:       nullStr(s.ContactName),
+			ContactPhone:      nullStr(s.ContactPhone),
+			IsDefaultDelivery: s.IsDefaultDelivery,
+			ProjectPublicID:   s.ProjectPublicID,
+			ProjectName:       s.ProjectName,
+		})
 	}
 	httpx.WriteSuccess(w, http.StatusOK, map[string]any{"sites": views})
 }
@@ -1028,7 +1115,7 @@ func (h *ProjectsHandler) AddProjectMember(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if !projectRoles[req.ProjectRole] {
-		httpx.WriteBadRequest(w, "project_role must be project_manager, site_engineer, site_supervisor, quantity_surveyor, storekeeper, procurement or viewer")
+		httpx.WriteBadRequest(w, "project_role must be project_manager, site_engineer, site_supervisor, quantity_surveyor, storekeeper, procurement, finance, administration or viewer")
 		return
 	}
 	userBytes, ok := parsePublicID(w, req.UserPublicID)
@@ -1053,22 +1140,60 @@ func (h *ProjectsHandler) AddProjectMember(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	buf, _ := db.NewPublicID()
-	if _, err := h.q.AddProjectMember(ctx, db.AddProjectMemberParams{
-		PublicID:    buf,
+	// (project, user, role) is unique for the lifetime of the project, so a
+	// person rejoining a role they previously held reopens the ended row.
+	buf := []byte(nil)
+	reactivated, err := h.q.ReactivateProjectMember(ctx, db.ReactivateProjectMemberParams{
+		StartDate:   start,
 		CompanyID:   scope.CompanyID,
 		ProjectID:   project.ID,
 		UserID:      member.UserID,
 		ProjectRole: req.ProjectRole,
-		StartDate:   start,
-	}); err != nil {
-		if isDuplicateKey(err) {
-			httpx.WriteError(w, http.StatusConflict, "that person already holds this role on the project")
-			return
-		}
-		slog.ErrorContext(ctx, "add project member: insert failed", "error", err)
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "add project member: reactivate failed", "error", err)
 		httpx.WriteInternalError(w)
 		return
+	}
+	if reactivated > 0 {
+		if row, err := h.q.GetProjectMemberPublicIDByKey(ctx, db.GetProjectMemberPublicIDByKeyParams{
+			CompanyID:   scope.CompanyID,
+			ProjectID:   project.ID,
+			UserID:      member.UserID,
+			ProjectRole: req.ProjectRole,
+		}); err == nil {
+			buf = row
+		}
+	} else {
+		buf, _ = db.NewPublicID()
+		if _, err := h.q.AddProjectMember(ctx, db.AddProjectMemberParams{
+			PublicID:    buf,
+			CompanyID:   scope.CompanyID,
+			ProjectID:   project.ID,
+			UserID:      member.UserID,
+			ProjectRole: req.ProjectRole,
+			StartDate:   start,
+		}); err != nil {
+			if isDuplicateKey(err) {
+				httpx.WriteError(w, http.StatusConflict, "that person already holds this role on the project")
+				return
+			}
+			slog.ErrorContext(ctx, "add project member: insert failed", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		}
+	}
+
+	// A project_manager membership is also the project's manager of record, so
+	// keep projects.project_manager_user_id in step with the team list.
+	if req.ProjectRole == "project_manager" {
+		if err := h.q.SetProjectManagerUser(ctx, db.SetProjectManagerUserParams{
+			CompanyID: scope.CompanyID,
+			ID:        project.ID,
+			UserID:    sql.NullInt64{Int64: int64(member.UserID), Valid: true},
+		}); err != nil {
+			slog.ErrorContext(ctx, "add project member: manager sync failed", "error", err)
+		}
 	}
 
 	h.auditOf(r, scope, ActionProjectMemberUpdate, EntityProject, publicID(project.PublicID),
@@ -1145,6 +1270,20 @@ func (h *ProjectsHandler) EndProjectMember(w http.ResponseWriter, r *http.Reques
 		httpx.WriteInternalError(w)
 		return
 	}
+
+	// Ending the project_manager membership clears the manager of record too,
+	// but only when it still points at this person.
+	if member.ProjectRole == "project_manager" &&
+		project.ProjectManagerUserID.Valid &&
+		project.ProjectManagerUserID.Int64 == int64(member.UserID) {
+		if err := h.q.SetProjectManagerUser(ctx, db.SetProjectManagerUserParams{
+			CompanyID: scope.CompanyID,
+			ID:        project.ID,
+		}); err != nil {
+			slog.ErrorContext(ctx, "end project member: manager sync failed", "error", err)
+		}
+	}
+
 	h.auditOf(r, scope, ActionProjectMemberUpdate, EntityProject, publicID(project.PublicID),
 		map[string]interface{}{"ended_member": member.ID})
 	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"status": "ended"})

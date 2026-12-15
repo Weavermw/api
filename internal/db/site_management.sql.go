@@ -12,6 +12,47 @@ import (
 	"time"
 )
 
+const countCompanySiteReports = `-- name: CountCompanySiteReports :one
+SELECT COUNT(*) FROM site_reports sr
+JOIN project_sites s ON s.company_id = sr.company_id AND s.id = sr.site_id
+JOIN projects p ON p.company_id = sr.company_id AND p.id = sr.project_id
+WHERE sr.company_id = ?
+  AND p.deleted_at IS NULL
+  AND (? = 0 OR sr.site_id = ?)
+  AND (? = '' OR sr.status = ?)
+  AND (? = '' OR sr.period_type = ?)
+  AND (? = 0 OR sr.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.user_id = ?))
+`
+
+type CountCompanySiteReportsParams struct {
+	CompanyID   uint64 `json:"company_id"`
+	SiteID      uint64 `json:"site_id"`
+	Status      string `json:"status"`
+	PeriodType  string `json:"period_type"`
+	ScopeUserID uint64 `json:"scope_user_id"`
+}
+
+func (q *Queries) CountCompanySiteReports(ctx context.Context, arg CountCompanySiteReportsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countCompanySiteReports,
+		arg.CompanyID,
+		arg.SiteID,
+		arg.SiteID,
+		arg.Status,
+		arg.Status,
+		arg.PeriodType,
+		arg.PeriodType,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeUserID,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countHRRoutedSiteRequests = `-- name: CountHRRoutedSiteRequests :one
 SELECT COUNT(*) FROM site_requests
 WHERE company_id = ?
@@ -29,14 +70,21 @@ func (q *Queries) CountHRRoutedSiteRequests(ctx context.Context, companyID uint6
 
 const countSiteMilestones = `-- name: CountSiteMilestones :one
 SELECT COUNT(*) FROM site_milestones
-WHERE company_id = ? AND project_id = ?
-  AND (? = 0 OR site_id = ? OR site_id IS NULL)
+WHERE site_milestones.company_id = ? AND site_milestones.project_id = ?
+  AND (? = 0 OR site_milestones.site_id = ? OR site_milestones.site_id IS NULL)
+  AND (site_milestones.site_id IS NULL OR ? = 0 OR site_milestones.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.project_id = ?
+      AND ssa.user_id = ?))
 `
 
 type CountSiteMilestonesParams struct {
-	CompanyID uint64        `json:"company_id"`
-	ProjectID uint64        `json:"project_id"`
-	SiteID    sql.NullInt64 `json:"site_id"`
+	CompanyID      uint64        `json:"company_id"`
+	ProjectID      uint64        `json:"project_id"`
+	SiteID         sql.NullInt64 `json:"site_id"`
+	ScopeUserID    uint64        `json:"scope_user_id"`
+	ScopeProjectID uint64        `json:"scope_project_id"`
 }
 
 func (q *Queries) CountSiteMilestones(ctx context.Context, arg CountSiteMilestonesParams) (int64, error) {
@@ -45,6 +93,10 @@ func (q *Queries) CountSiteMilestones(ctx context.Context, arg CountSiteMileston
 		arg.ProjectID,
 		arg.SiteID,
 		arg.SiteID,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeProjectID,
+		arg.ScopeUserID,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -53,14 +105,21 @@ func (q *Queries) CountSiteMilestones(ctx context.Context, arg CountSiteMileston
 
 const countSiteReports = `-- name: CountSiteReports :one
 SELECT COUNT(*) FROM site_reports
-WHERE company_id = ? AND project_id = ?
-  AND (? = 0 OR site_id = ?)
+WHERE site_reports.company_id = ? AND site_reports.project_id = ?
+  AND (? = 0 OR site_reports.site_id = ?)
+  AND (? = 0 OR site_reports.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.project_id = ?
+      AND ssa.user_id = ?))
 `
 
 type CountSiteReportsParams struct {
-	CompanyID uint64 `json:"company_id"`
-	ProjectID uint64 `json:"project_id"`
-	SiteID    uint64 `json:"site_id"`
+	CompanyID      uint64 `json:"company_id"`
+	ProjectID      uint64 `json:"project_id"`
+	SiteID         uint64 `json:"site_id"`
+	ScopeUserID    uint64 `json:"scope_user_id"`
+	ScopeProjectID uint64 `json:"scope_project_id"`
 }
 
 func (q *Queries) CountSiteReports(ctx context.Context, arg CountSiteReportsParams) (int64, error) {
@@ -69,6 +128,10 @@ func (q *Queries) CountSiteReports(ctx context.Context, arg CountSiteReportsPara
 		arg.ProjectID,
 		arg.SiteID,
 		arg.SiteID,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeProjectID,
+		arg.ScopeUserID,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -77,14 +140,21 @@ func (q *Queries) CountSiteReports(ctx context.Context, arg CountSiteReportsPara
 
 const countSiteRequests = `-- name: CountSiteRequests :one
 SELECT COUNT(*) FROM site_requests
-WHERE company_id = ? AND project_id = ?
-  AND (? = 0 OR site_id = ?)
+WHERE site_requests.company_id = ? AND site_requests.project_id = ?
+  AND (? = 0 OR site_requests.site_id = ?)
+  AND (? = 0 OR site_requests.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.project_id = ?
+      AND ssa.user_id = ?))
 `
 
 type CountSiteRequestsParams struct {
-	CompanyID uint64 `json:"company_id"`
-	ProjectID uint64 `json:"project_id"`
-	SiteID    uint64 `json:"site_id"`
+	CompanyID      uint64 `json:"company_id"`
+	ProjectID      uint64 `json:"project_id"`
+	SiteID         uint64 `json:"site_id"`
+	ScopeUserID    uint64 `json:"scope_user_id"`
+	ScopeProjectID uint64 `json:"scope_project_id"`
 }
 
 func (q *Queries) CountSiteRequests(ctx context.Context, arg CountSiteRequestsParams) (int64, error) {
@@ -93,6 +163,10 @@ func (q *Queries) CountSiteRequests(ctx context.Context, arg CountSiteRequestsPa
 		arg.ProjectID,
 		arg.SiteID,
 		arg.SiteID,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeProjectID,
+		arg.ScopeUserID,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -869,6 +943,288 @@ func (q *Queries) InsertSiteRequestItem(ctx context.Context, arg InsertSiteReque
 	return err
 }
 
+const listCallerAllAssignedSiteIDs = `-- name: ListCallerAllAssignedSiteIDs :many
+SELECT ssa.site_id
+FROM site_staff_assignments ssa
+WHERE ssa.company_id = ?
+  AND ssa.user_id = ?
+`
+
+type ListCallerAllAssignedSiteIDsParams struct {
+	CompanyID uint64 `json:"company_id"`
+	UserID    uint64 `json:"user_id"`
+}
+
+func (q *Queries) ListCallerAllAssignedSiteIDs(ctx context.Context, arg ListCallerAllAssignedSiteIDsParams) ([]uint64, error) {
+	rows, err := q.db.QueryContext(ctx, listCallerAllAssignedSiteIDs, arg.CompanyID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uint64{}
+	for rows.Next() {
+		var site_id uint64
+		if err := rows.Scan(&site_id); err != nil {
+			return nil, err
+		}
+		items = append(items, site_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCallerAssignedSiteIDs = `-- name: ListCallerAssignedSiteIDs :many
+SELECT ssa.site_id
+FROM site_staff_assignments ssa
+WHERE ssa.company_id = ?
+  AND ssa.project_id = ?
+  AND ssa.user_id = ?
+`
+
+type ListCallerAssignedSiteIDsParams struct {
+	CompanyID      uint64 `json:"company_id"`
+	ScopeProjectID uint64 `json:"scope_project_id"`
+	UserID         uint64 `json:"user_id"`
+}
+
+func (q *Queries) ListCallerAssignedSiteIDs(ctx context.Context, arg ListCallerAssignedSiteIDsParams) ([]uint64, error) {
+	rows, err := q.db.QueryContext(ctx, listCallerAssignedSiteIDs, arg.CompanyID, arg.ScopeProjectID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uint64{}
+	for rows.Next() {
+		var site_id uint64
+		if err := rows.Scan(&site_id); err != nil {
+			return nil, err
+		}
+		items = append(items, site_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCompanySiteReports = `-- name: ListCompanySiteReports :many
+SELECT sr.id, sr.public_id, sr.company_id, sr.project_id, sr.site_id, sr.report_number, sr.period_type, sr.period_start, sr.period_end, sr.status, sr.approval_request_id, sr.weather, sr.workforce_count, sr.work_completed, sr.issues_and_delays, sr.safety_incidents, sr.next_period_plan, sr.progress_percent, sr.submitted_by_user_id, sr.submitted_at, sr.created_at, sr.updated_at, sr.resolution, s.name AS site_name, BIN_TO_UUID(s.public_id) AS site_public_id,
+       p.name AS project_name, BIN_TO_UUID(p.public_id) AS project_public_id,
+       CONCAT(u.first_name, ' ', u.last_name) AS author_name
+FROM site_reports sr
+JOIN project_sites s ON s.company_id = sr.company_id AND s.id = sr.site_id
+JOIN projects p ON p.company_id = sr.company_id AND p.id = sr.project_id
+JOIN users u ON u.id = sr.submitted_by_user_id
+WHERE sr.company_id = ?
+  AND p.deleted_at IS NULL
+  AND (? = 0 OR sr.site_id = ?)
+  AND (? = '' OR sr.status = ?)
+  AND (? = '' OR sr.period_type = ?)
+  AND (? = 0 OR sr.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.user_id = ?))
+ORDER BY sr.period_start DESC, sr.created_at DESC, sr.id DESC
+LIMIT ? OFFSET ?
+`
+
+type ListCompanySiteReportsParams struct {
+	CompanyID   uint64 `json:"company_id"`
+	SiteID      uint64 `json:"site_id"`
+	Status      string `json:"status"`
+	PeriodType  string `json:"period_type"`
+	ScopeUserID uint64 `json:"scope_user_id"`
+	Limit       int32  `json:"limit"`
+	Offset      int32  `json:"offset"`
+}
+
+type ListCompanySiteReportsRow struct {
+	ID                uint64         `json:"id"`
+	PublicID          []byte         `json:"public_id"`
+	CompanyID         uint64         `json:"company_id"`
+	ProjectID         uint64         `json:"project_id"`
+	SiteID            uint64         `json:"site_id"`
+	ReportNumber      string         `json:"report_number"`
+	PeriodType        string         `json:"period_type"`
+	PeriodStart       time.Time      `json:"period_start"`
+	PeriodEnd         time.Time      `json:"period_end"`
+	Status            string         `json:"status"`
+	ApprovalRequestID sql.NullInt64  `json:"approval_request_id"`
+	Weather           sql.NullString `json:"weather"`
+	WorkforceCount    uint32         `json:"workforce_count"`
+	WorkCompleted     string         `json:"work_completed"`
+	IssuesAndDelays   sql.NullString `json:"issues_and_delays"`
+	SafetyIncidents   uint32         `json:"safety_incidents"`
+	NextPeriodPlan    sql.NullString `json:"next_period_plan"`
+	ProgressPercent   sql.NullString `json:"progress_percent"`
+	SubmittedByUserID uint64         `json:"submitted_by_user_id"`
+	SubmittedAt       sql.NullTime   `json:"submitted_at"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+	Resolution        sql.NullString `json:"resolution"`
+	SiteName          string         `json:"site_name"`
+	SitePublicID      string         `json:"site_public_id"`
+	ProjectName       string         `json:"project_name"`
+	ProjectPublicID   string         `json:"project_public_id"`
+	AuthorName        string         `json:"author_name"`
+}
+
+// Company-wide site reports list for the Reports module. Scoped exactly like
+// ListCompanySites: scope_user_id = 0 sees everything, otherwise only reports
+// from sites the caller is assigned to. Optional filters: site_id, status,
+// period_type (empty string = no filter).
+func (q *Queries) ListCompanySiteReports(ctx context.Context, arg ListCompanySiteReportsParams) ([]ListCompanySiteReportsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listCompanySiteReports,
+		arg.CompanyID,
+		arg.SiteID,
+		arg.SiteID,
+		arg.Status,
+		arg.Status,
+		arg.PeriodType,
+		arg.PeriodType,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeUserID,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCompanySiteReportsRow{}
+	for rows.Next() {
+		var i ListCompanySiteReportsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.CompanyID,
+			&i.ProjectID,
+			&i.SiteID,
+			&i.ReportNumber,
+			&i.PeriodType,
+			&i.PeriodStart,
+			&i.PeriodEnd,
+			&i.Status,
+			&i.ApprovalRequestID,
+			&i.Weather,
+			&i.WorkforceCount,
+			&i.WorkCompleted,
+			&i.IssuesAndDelays,
+			&i.SafetyIncidents,
+			&i.NextPeriodPlan,
+			&i.ProgressPercent,
+			&i.SubmittedByUserID,
+			&i.SubmittedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Resolution,
+			&i.SiteName,
+			&i.SitePublicID,
+			&i.ProjectName,
+			&i.ProjectPublicID,
+			&i.AuthorName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCompanySites = `-- name: ListCompanySites :many
+SELECT BIN_TO_UUID(ps.public_id) AS site_public_id,
+       ps.name, ps.address, ps.district, ps.latitude, ps.longitude,
+       ps.contact_name, ps.contact_phone, ps.is_default_delivery,
+       BIN_TO_UUID(p.public_id) AS project_public_id,
+       p.name AS project_name
+FROM project_sites ps
+JOIN projects p ON p.company_id = ps.company_id AND p.id = ps.project_id
+WHERE ps.company_id = ?
+  AND p.deleted_at IS NULL
+  AND (? = 0 OR ps.id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.user_id = ?))
+ORDER BY p.name, ps.name
+`
+
+type ListCompanySitesParams struct {
+	CompanyID   uint64 `json:"company_id"`
+	ScopeUserID uint64 `json:"scope_user_id"`
+}
+
+type ListCompanySitesRow struct {
+	SitePublicID      string         `json:"site_public_id"`
+	Name              string         `json:"name"`
+	Address           sql.NullString `json:"address"`
+	District          sql.NullString `json:"district"`
+	Latitude          sql.NullString `json:"latitude"`
+	Longitude         sql.NullString `json:"longitude"`
+	ContactName       sql.NullString `json:"contact_name"`
+	ContactPhone      sql.NullString `json:"contact_phone"`
+	IsDefaultDelivery bool           `json:"is_default_delivery"`
+	ProjectPublicID   string         `json:"project_public_id"`
+	ProjectName       string         `json:"project_name"`
+}
+
+// Company-wide site picker for site staff: every site the caller may work on,
+// with its project. scope_user_id = 0 means unrestricted (all company sites);
+// otherwise only sites the user is assigned to via site_staff_assignments.
+func (q *Queries) ListCompanySites(ctx context.Context, arg ListCompanySitesParams) ([]ListCompanySitesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listCompanySites,
+		arg.CompanyID,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeUserID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCompanySitesRow{}
+	for rows.Next() {
+		var i ListCompanySitesRow
+		if err := rows.Scan(
+			&i.SitePublicID,
+			&i.Name,
+			&i.Address,
+			&i.District,
+			&i.Latitude,
+			&i.Longitude,
+			&i.ContactName,
+			&i.ContactPhone,
+			&i.IsDefaultDelivery,
+			&i.ProjectPublicID,
+			&i.ProjectName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHRRoutedSiteRequests = `-- name: ListHRRoutedSiteRequests :many
 
 SELECT sr.id, sr.public_id, sr.company_id, sr.project_id, sr.site_id, sr.request_number, sr.request_type, sr.priority, sr.title, sr.description, sr.required_by, sr.estimated_cost, sr.status, sr.approval_request_id, sr.resolution, sr.requested_by_user_id, sr.resolved_by_user_id, sr.submitted_at, sr.resolved_at, sr.created_at, sr.updated_at, sr.sent_at, sr.delivered_at, sr.received_at, sr.received_by_user_id, s.name AS site_name, BIN_TO_UUID(s.public_id) AS site_public_id,
@@ -1049,16 +1405,23 @@ FROM site_milestones sm
 LEFT JOIN project_sites s ON s.company_id = sm.company_id AND s.id = sm.site_id
 WHERE sm.company_id = ? AND sm.project_id = ?
   AND (? = 0 OR sm.site_id = ? OR sm.site_id IS NULL)
+  AND (sm.site_id IS NULL OR ? = 0 OR sm.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.project_id = ?
+      AND ssa.user_id = ?))
 ORDER BY sm.sort_order, sm.planned_start, sm.id
 LIMIT ? OFFSET ?
 `
 
 type ListSiteMilestonesParams struct {
-	CompanyID uint64        `json:"company_id"`
-	ProjectID uint64        `json:"project_id"`
-	SiteID    sql.NullInt64 `json:"site_id"`
-	Limit     int32         `json:"limit"`
-	Offset    int32         `json:"offset"`
+	CompanyID      uint64        `json:"company_id"`
+	ProjectID      uint64        `json:"project_id"`
+	SiteID         sql.NullInt64 `json:"site_id"`
+	ScopeUserID    uint64        `json:"scope_user_id"`
+	ScopeProjectID uint64        `json:"scope_project_id"`
+	Limit          int32         `json:"limit"`
+	Offset         int32         `json:"offset"`
 }
 
 type ListSiteMilestonesRow struct {
@@ -1089,6 +1452,10 @@ func (q *Queries) ListSiteMilestones(ctx context.Context, arg ListSiteMilestones
 		arg.ProjectID,
 		arg.SiteID,
 		arg.SiteID,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeProjectID,
+		arg.ScopeUserID,
 		arg.Limit,
 		arg.Offset,
 	)
@@ -1134,9 +1501,12 @@ func (q *Queries) ListSiteMilestones(ctx context.Context, arg ListSiteMilestones
 
 const listSiteRecordDocuments = `-- name: ListSiteRecordDocuments :many
 SELECT d.public_id, d.title, d.document_number, d.status, d.confidentiality,
-       d.id AS document_id
+       d.id AS document_id, v.version_number AS current_version_number,
+       fl.original_name AS file_name
 FROM document_links dl
 JOIN documents d ON d.company_id = dl.company_id AND d.id = dl.document_id
+LEFT JOIN document_versions v ON v.company_id = d.company_id AND v.id = d.current_version_id
+LEFT JOIN files fl ON fl.company_id = v.company_id AND fl.id = v.file_id
 WHERE dl.company_id = ?
   AND dl.entity_type = ?
   AND dl.entity_id = ?
@@ -1166,12 +1536,14 @@ type ListSiteRecordDocumentsParams struct {
 }
 
 type ListSiteRecordDocumentsRow struct {
-	PublicID        []byte `json:"public_id"`
-	Title           string `json:"title"`
-	DocumentNumber  string `json:"document_number"`
-	Status          string `json:"status"`
-	Confidentiality string `json:"confidentiality"`
-	DocumentID      uint64 `json:"document_id"`
+	PublicID             []byte         `json:"public_id"`
+	Title                string         `json:"title"`
+	DocumentNumber       string         `json:"document_number"`
+	Status               string         `json:"status"`
+	Confidentiality      string         `json:"confidentiality"`
+	DocumentID           uint64         `json:"document_id"`
+	CurrentVersionNumber sql.NullInt32  `json:"current_version_number"`
+	FileName             sql.NullString `json:"file_name"`
 }
 
 func (q *Queries) ListSiteRecordDocuments(ctx context.Context, arg ListSiteRecordDocumentsParams) ([]ListSiteRecordDocumentsRow, error) {
@@ -1199,6 +1571,8 @@ func (q *Queries) ListSiteRecordDocuments(ctx context.Context, arg ListSiteRecor
 			&i.Status,
 			&i.Confidentiality,
 			&i.DocumentID,
+			&i.CurrentVersionNumber,
+			&i.FileName,
 		); err != nil {
 			return nil, err
 		}
@@ -1223,16 +1597,23 @@ JOIN users u ON u.id = sr.submitted_by_user_id
 WHERE sr.company_id = ?
   AND sr.project_id = ?
   AND (? = 0 OR sr.site_id = ?)
+  AND (? = 0 OR sr.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.project_id = ?
+      AND ssa.user_id = ?))
 ORDER BY sr.period_start DESC, sr.created_at DESC, sr.id DESC
 LIMIT ? OFFSET ?
 `
 
 type ListSiteReportsParams struct {
-	CompanyID uint64 `json:"company_id"`
-	ProjectID uint64 `json:"project_id"`
-	SiteID    uint64 `json:"site_id"`
-	Limit     int32  `json:"limit"`
-	Offset    int32  `json:"offset"`
+	CompanyID      uint64 `json:"company_id"`
+	ProjectID      uint64 `json:"project_id"`
+	SiteID         uint64 `json:"site_id"`
+	ScopeUserID    uint64 `json:"scope_user_id"`
+	ScopeProjectID uint64 `json:"scope_project_id"`
+	Limit          int32  `json:"limit"`
+	Offset         int32  `json:"offset"`
 }
 
 type ListSiteReportsRow struct {
@@ -1271,6 +1652,10 @@ func (q *Queries) ListSiteReports(ctx context.Context, arg ListSiteReportsParams
 		arg.ProjectID,
 		arg.SiteID,
 		arg.SiteID,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeProjectID,
+		arg.ScopeUserID,
 		arg.Limit,
 		arg.Offset,
 	)
@@ -1445,16 +1830,23 @@ LEFT JOIN purchase_requisitions pr ON pr.company_id = sr.company_id AND pr.site_
 WHERE sr.company_id = ?
   AND sr.project_id = ?
   AND (? = 0 OR sr.site_id = ?)
+  AND (? = 0 OR sr.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.project_id = ?
+      AND ssa.user_id = ?))
 ORDER BY sr.created_at DESC, sr.id DESC
 LIMIT ? OFFSET ?
 `
 
 type ListSiteRequestsParams struct {
-	CompanyID uint64 `json:"company_id"`
-	ProjectID uint64 `json:"project_id"`
-	SiteID    uint64 `json:"site_id"`
-	Limit     int32  `json:"limit"`
-	Offset    int32  `json:"offset"`
+	CompanyID      uint64 `json:"company_id"`
+	ProjectID      uint64 `json:"project_id"`
+	SiteID         uint64 `json:"site_id"`
+	ScopeUserID    uint64 `json:"scope_user_id"`
+	ScopeProjectID uint64 `json:"scope_project_id"`
+	Limit          int32  `json:"limit"`
+	Offset         int32  `json:"offset"`
 }
 
 type ListSiteRequestsRow struct {
@@ -1498,6 +1890,10 @@ func (q *Queries) ListSiteRequests(ctx context.Context, arg ListSiteRequestsPara
 		arg.ProjectID,
 		arg.SiteID,
 		arg.SiteID,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeProjectID,
+		arg.ScopeUserID,
 		arg.Limit,
 		arg.Offset,
 	)
@@ -1571,8 +1967,8 @@ ORDER BY ssa.created_at DESC
 `
 
 type ListSiteStaffParams struct {
-	CompanyID uint64 `json:"company_id"`
-	ProjectID uint64 `json:"project_id"`
+	CompanyID      uint64 `json:"company_id"`
+	ScopeProjectID uint64 `json:"scope_project_id"`
 }
 
 type ListSiteStaffRow struct {
@@ -1597,7 +1993,7 @@ type ListSiteStaffRow struct {
 
 // Site staff assignments
 func (q *Queries) ListSiteStaff(ctx context.Context, arg ListSiteStaffParams) ([]ListSiteStaffRow, error) {
-	rows, err := q.db.QueryContext(ctx, listSiteStaff, arg.CompanyID, arg.ProjectID)
+	rows, err := q.db.QueryContext(ctx, listSiteStaff, arg.CompanyID, arg.ScopeProjectID)
 	if err != nil {
 		return nil, err
 	}

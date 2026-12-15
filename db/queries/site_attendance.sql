@@ -33,6 +33,11 @@ JOIN project_sites s ON s.company_id = esa.company_id AND s.id = esa.site_id
 WHERE esa.company_id = sqlc.arg('company_id')
   AND esa.project_id = sqlc.arg('project_id')
   AND (sqlc.narg('site_id') IS NULL OR esa.site_id = sqlc.narg('site_id'))
+  AND (sqlc.arg('scope_user_id') = 0 OR esa.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.project_id = sqlc.arg('scope_project_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')))
 ORDER BY employee_name;
 
 -- name: GetEmployeeSiteAssignment :one
@@ -104,6 +109,11 @@ WHERE ar.company_id = sqlc.arg('company_id')
   AND ar.project_id = sqlc.arg('project_id')
   AND ar.work_date = sqlc.arg('work_date')
   AND (sqlc.narg('site_id') IS NULL OR ar.site_id = sqlc.narg('site_id'))
+  AND (ar.site_id IS NULL OR sqlc.arg('scope_user_id') = 0 OR ar.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.project_id = sqlc.arg('scope_project_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')))
   AND ar.source = 'register'
 ORDER BY employee_name;
 

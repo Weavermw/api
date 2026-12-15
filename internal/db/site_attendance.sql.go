@@ -233,13 +233,20 @@ JOIN project_sites s ON s.company_id = esa.company_id AND s.id = esa.site_id
 WHERE esa.company_id = ?
   AND esa.project_id = ?
   AND (? IS NULL OR esa.site_id = ?)
+  AND (? = 0 OR esa.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.project_id = ?
+      AND ssa.user_id = ?))
 ORDER BY employee_name
 `
 
 type ListEmployeeSiteAssignmentsParams struct {
-	CompanyID uint64        `json:"company_id"`
-	ProjectID uint64        `json:"project_id"`
-	SiteID    sql.NullInt64 `json:"site_id"`
+	CompanyID      uint64        `json:"company_id"`
+	ProjectID      uint64        `json:"project_id"`
+	SiteID         sql.NullInt64 `json:"site_id"`
+	ScopeUserID    uint64        `json:"scope_user_id"`
+	ScopeProjectID uint64        `json:"scope_project_id"`
 }
 
 type ListEmployeeSiteAssignmentsRow struct {
@@ -266,6 +273,10 @@ func (q *Queries) ListEmployeeSiteAssignments(ctx context.Context, arg ListEmplo
 		arg.ProjectID,
 		arg.SiteID,
 		arg.SiteID,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeProjectID,
+		arg.ScopeUserID,
 	)
 	if err != nil {
 		return nil, err
@@ -482,15 +493,22 @@ WHERE ar.company_id = ?
   AND ar.project_id = ?
   AND ar.work_date = ?
   AND (? IS NULL OR ar.site_id = ?)
+  AND (ar.site_id IS NULL OR ? = 0 OR ar.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.project_id = ?
+      AND ssa.user_id = ?))
   AND ar.source = 'register'
 ORDER BY employee_name
 `
 
 type ListSiteAttendanceDayParams struct {
-	CompanyID uint64        `json:"company_id"`
-	ProjectID sql.NullInt64 `json:"project_id"`
-	WorkDate  time.Time     `json:"work_date"`
-	SiteID    sql.NullInt64 `json:"site_id"`
+	CompanyID      uint64        `json:"company_id"`
+	ProjectID      sql.NullInt64 `json:"project_id"`
+	WorkDate       time.Time     `json:"work_date"`
+	SiteID         sql.NullInt64 `json:"site_id"`
+	ScopeUserID    uint64        `json:"scope_user_id"`
+	ScopeProjectID uint64        `json:"scope_project_id"`
 }
 
 type ListSiteAttendanceDayRow struct {
@@ -520,6 +538,10 @@ func (q *Queries) ListSiteAttendanceDay(ctx context.Context, arg ListSiteAttenda
 		arg.WorkDate,
 		arg.SiteID,
 		arg.SiteID,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeProjectID,
+		arg.ScopeUserID,
 	)
 	if err != nil {
 		return nil, err

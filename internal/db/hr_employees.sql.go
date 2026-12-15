@@ -204,6 +204,8 @@ SELECT e.id, e.public_id, e.employee_number,
        lm.public_id AS manager_public_id,
        CONCAT_WS(' ', lm.first_name, lm.last_name) AS manager_name,
        e.worker_type, e.status, e.hire_date, e.termination_date, e.termination_reason,
+       e.payment_method, e.mobile_operator, e.mobile_account_name, e.mobile_phone,
+       e.bank_name, e.bank_account_name, e.bank_account_number,
        e.notes, e.created_at, e.updated_at,
        uu.email AS linked_user_email, uu.public_id AS user_public_id
 FROM employees e
@@ -257,6 +259,13 @@ type GetEmployeeRow struct {
 	HireDate           time.Time      `json:"hire_date"`
 	TerminationDate    sql.NullTime   `json:"termination_date"`
 	TerminationReason  sql.NullString `json:"termination_reason"`
+	PaymentMethod      sql.NullString `json:"payment_method"`
+	MobileOperator     sql.NullString `json:"mobile_operator"`
+	MobileAccountName  sql.NullString `json:"mobile_account_name"`
+	MobilePhone        sql.NullString `json:"mobile_phone"`
+	BankName           sql.NullString `json:"bank_name"`
+	BankAccountName    sql.NullString `json:"bank_account_name"`
+	BankAccountNumber  sql.NullString `json:"bank_account_number"`
 	Notes              sql.NullString `json:"notes"`
 	CreatedAt          time.Time      `json:"created_at"`
 	UpdatedAt          time.Time      `json:"updated_at"`
@@ -306,6 +315,13 @@ func (q *Queries) GetEmployee(ctx context.Context, arg GetEmployeeParams) (GetEm
 		&i.HireDate,
 		&i.TerminationDate,
 		&i.TerminationReason,
+		&i.PaymentMethod,
+		&i.MobileOperator,
+		&i.MobileAccountName,
+		&i.MobilePhone,
+		&i.BankName,
+		&i.BankAccountName,
+		&i.BankAccountNumber,
 		&i.Notes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -316,7 +332,7 @@ func (q *Queries) GetEmployee(ctx context.Context, arg GetEmployeeParams) (GetEm
 }
 
 const getEmployeeByID = `-- name: GetEmployeeByID :one
-SELECT id, public_id, company_id, employee_number, first_name, middle_name, last_name, preferred_name, gender, date_of_birth, marital_status, nationality, national_id_enc, national_id_hash, national_id_last4, passport_number, tpin, phone, alt_phone, email, address_line, city, district, region, photo_file_id, user_id, line_manager_id, department_id, position_id, worker_type, status, hire_date, termination_date, termination_reason, notes, created_by_user_id, created_at, updated_at, deleted_at FROM employees
+SELECT id, public_id, company_id, employee_number, first_name, middle_name, last_name, preferred_name, gender, date_of_birth, marital_status, nationality, national_id_enc, national_id_hash, national_id_last4, passport_number, tpin, phone, alt_phone, email, address_line, city, district, region, photo_file_id, user_id, line_manager_id, department_id, position_id, worker_type, status, hire_date, termination_date, termination_reason, notes, created_by_user_id, created_at, updated_at, deleted_at, payment_method, mobile_operator, mobile_account_name, mobile_phone, bank_name, bank_account_name, bank_account_number FROM employees
 WHERE company_id = ? AND id = ? AND deleted_at IS NULL
 `
 
@@ -368,6 +384,13 @@ func (q *Queries) GetEmployeeByID(ctx context.Context, arg GetEmployeeByIDParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.PaymentMethod,
+		&i.MobileOperator,
+		&i.MobileAccountName,
+		&i.MobilePhone,
+		&i.BankName,
+		&i.BankAccountName,
+		&i.BankAccountNumber,
 	)
 	return i, err
 }
@@ -411,7 +434,7 @@ func (q *Queries) GetEmployeeByNationalIDHash(ctx context.Context, arg GetEmploy
 }
 
 const getEmployeeByUserID = `-- name: GetEmployeeByUserID :one
-SELECT id, public_id, company_id, employee_number, first_name, middle_name, last_name, preferred_name, gender, date_of_birth, marital_status, nationality, national_id_enc, national_id_hash, national_id_last4, passport_number, tpin, phone, alt_phone, email, address_line, city, district, region, photo_file_id, user_id, line_manager_id, department_id, position_id, worker_type, status, hire_date, termination_date, termination_reason, notes, created_by_user_id, created_at, updated_at, deleted_at FROM employees
+SELECT id, public_id, company_id, employee_number, first_name, middle_name, last_name, preferred_name, gender, date_of_birth, marital_status, nationality, national_id_enc, national_id_hash, national_id_last4, passport_number, tpin, phone, alt_phone, email, address_line, city, district, region, photo_file_id, user_id, line_manager_id, department_id, position_id, worker_type, status, hire_date, termination_date, termination_reason, notes, created_by_user_id, created_at, updated_at, deleted_at, payment_method, mobile_operator, mobile_account_name, mobile_phone, bank_name, bank_account_name, bank_account_number FROM employees
 WHERE company_id = ? AND user_id = ?
   AND deleted_at IS NULL
 ORDER BY hire_date DESC
@@ -470,12 +493,19 @@ func (q *Queries) GetEmployeeByUserID(ctx context.Context, arg GetEmployeeByUser
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.PaymentMethod,
+		&i.MobileOperator,
+		&i.MobileAccountName,
+		&i.MobilePhone,
+		&i.BankName,
+		&i.BankAccountName,
+		&i.BankAccountNumber,
 	)
 	return i, err
 }
 
 const getEmployeeRecordByPublicID = `-- name: GetEmployeeRecordByPublicID :one
-SELECT id, public_id, company_id, employee_number, first_name, middle_name, last_name, preferred_name, gender, date_of_birth, marital_status, nationality, national_id_enc, national_id_hash, national_id_last4, passport_number, tpin, phone, alt_phone, email, address_line, city, district, region, photo_file_id, user_id, line_manager_id, department_id, position_id, worker_type, status, hire_date, termination_date, termination_reason, notes, created_by_user_id, created_at, updated_at, deleted_at FROM employees
+SELECT id, public_id, company_id, employee_number, first_name, middle_name, last_name, preferred_name, gender, date_of_birth, marital_status, nationality, national_id_enc, national_id_hash, national_id_last4, passport_number, tpin, phone, alt_phone, email, address_line, city, district, region, photo_file_id, user_id, line_manager_id, department_id, position_id, worker_type, status, hire_date, termination_date, termination_reason, notes, created_by_user_id, created_at, updated_at, deleted_at, payment_method, mobile_operator, mobile_account_name, mobile_phone, bank_name, bank_account_name, bank_account_number FROM employees
 WHERE company_id = ? AND public_id = ?
   AND deleted_at IS NULL
 `
@@ -532,6 +562,13 @@ func (q *Queries) GetEmployeeRecordByPublicID(ctx context.Context, arg GetEmploy
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.PaymentMethod,
+		&i.MobileOperator,
+		&i.MobileAccountName,
+		&i.MobilePhone,
+		&i.BankName,
+		&i.BankAccountName,
+		&i.BankAccountNumber,
 	)
 	return i, err
 }
@@ -582,7 +619,10 @@ INSERT INTO employees (
   passport_number, tpin, phone, alt_phone, email,
   address_line, city, district, region, photo_file_id,
   user_id, line_manager_id, department_id, position_id,
-  worker_type, status, hire_date, notes, created_by_user_id)
+  worker_type, status, hire_date, notes,
+  payment_method, mobile_operator, mobile_account_name, mobile_phone,
+  bank_name, bank_account_name, bank_account_number,
+  created_by_user_id)
 VALUES (
   ?, ?, ?,
   ?, ?, ?, ?,
@@ -591,43 +631,53 @@ VALUES (
   ?, ?, ?, ?, ?,
   ?, ?, ?, ?, ?,
   ?, ?, ?, ?,
-  ?, ?, ?, ?, ?)
+  ?, ?, ?, ?,
+  ?, ?, ?,
+  ?, ?, ?,
+  ?, ?)
 `
 
 type InsertEmployeeParams struct {
-	PublicID        []byte         `json:"public_id"`
-	CompanyID       uint64         `json:"company_id"`
-	EmployeeNumber  string         `json:"employee_number"`
-	FirstName       string         `json:"first_name"`
-	MiddleName      sql.NullString `json:"middle_name"`
-	LastName        string         `json:"last_name"`
-	PreferredName   sql.NullString `json:"preferred_name"`
-	Gender          sql.NullString `json:"gender"`
-	DateOfBirth     sql.NullTime   `json:"date_of_birth"`
-	MaritalStatus   sql.NullString `json:"marital_status"`
-	Nationality     sql.NullString `json:"nationality"`
-	NationalIDEnc   sql.NullString `json:"national_id_enc"`
-	NationalIDHash  sql.NullString `json:"national_id_hash"`
-	NationalIDLast4 sql.NullString `json:"national_id_last4"`
-	PassportNumber  sql.NullString `json:"passport_number"`
-	Tpin            sql.NullString `json:"tpin"`
-	Phone           sql.NullString `json:"phone"`
-	AltPhone        sql.NullString `json:"alt_phone"`
-	Email           sql.NullString `json:"email"`
-	AddressLine     sql.NullString `json:"address_line"`
-	City            sql.NullString `json:"city"`
-	District        sql.NullString `json:"district"`
-	Region          sql.NullString `json:"region"`
-	PhotoFileID     sql.NullString `json:"photo_file_id"`
-	UserID          sql.NullInt64  `json:"user_id"`
-	LineManagerID   sql.NullInt64  `json:"line_manager_id"`
-	DepartmentID    sql.NullInt64  `json:"department_id"`
-	PositionID      sql.NullInt64  `json:"position_id"`
-	WorkerType      string         `json:"worker_type"`
-	Status          string         `json:"status"`
-	HireDate        time.Time      `json:"hire_date"`
-	Notes           sql.NullString `json:"notes"`
-	CreatedByUserID sql.NullInt64  `json:"created_by_user_id"`
+	PublicID          []byte         `json:"public_id"`
+	CompanyID         uint64         `json:"company_id"`
+	EmployeeNumber    string         `json:"employee_number"`
+	FirstName         string         `json:"first_name"`
+	MiddleName        sql.NullString `json:"middle_name"`
+	LastName          string         `json:"last_name"`
+	PreferredName     sql.NullString `json:"preferred_name"`
+	Gender            sql.NullString `json:"gender"`
+	DateOfBirth       sql.NullTime   `json:"date_of_birth"`
+	MaritalStatus     sql.NullString `json:"marital_status"`
+	Nationality       sql.NullString `json:"nationality"`
+	NationalIDEnc     sql.NullString `json:"national_id_enc"`
+	NationalIDHash    sql.NullString `json:"national_id_hash"`
+	NationalIDLast4   sql.NullString `json:"national_id_last4"`
+	PassportNumber    sql.NullString `json:"passport_number"`
+	Tpin              sql.NullString `json:"tpin"`
+	Phone             sql.NullString `json:"phone"`
+	AltPhone          sql.NullString `json:"alt_phone"`
+	Email             sql.NullString `json:"email"`
+	AddressLine       sql.NullString `json:"address_line"`
+	City              sql.NullString `json:"city"`
+	District          sql.NullString `json:"district"`
+	Region            sql.NullString `json:"region"`
+	PhotoFileID       sql.NullString `json:"photo_file_id"`
+	UserID            sql.NullInt64  `json:"user_id"`
+	LineManagerID     sql.NullInt64  `json:"line_manager_id"`
+	DepartmentID      sql.NullInt64  `json:"department_id"`
+	PositionID        sql.NullInt64  `json:"position_id"`
+	WorkerType        string         `json:"worker_type"`
+	Status            string         `json:"status"`
+	HireDate          time.Time      `json:"hire_date"`
+	Notes             sql.NullString `json:"notes"`
+	PaymentMethod     sql.NullString `json:"payment_method"`
+	MobileOperator    sql.NullString `json:"mobile_operator"`
+	MobileAccountName sql.NullString `json:"mobile_account_name"`
+	MobilePhone       sql.NullString `json:"mobile_phone"`
+	BankName          sql.NullString `json:"bank_name"`
+	BankAccountName   sql.NullString `json:"bank_account_name"`
+	BankAccountNumber sql.NullString `json:"bank_account_number"`
+	CreatedByUserID   sql.NullInt64  `json:"created_by_user_id"`
 }
 
 func (q *Queries) InsertEmployee(ctx context.Context, arg InsertEmployeeParams) (sql.Result, error) {
@@ -664,6 +714,13 @@ func (q *Queries) InsertEmployee(ctx context.Context, arg InsertEmployeeParams) 
 		arg.Status,
 		arg.HireDate,
 		arg.Notes,
+		arg.PaymentMethod,
+		arg.MobileOperator,
+		arg.MobileAccountName,
+		arg.MobilePhone,
+		arg.BankName,
+		arg.BankAccountName,
+		arg.BankAccountNumber,
 		arg.CreatedByUserID,
 	)
 }
@@ -895,41 +952,55 @@ SET first_name = ?,
     department_id = ?,
     position_id = ?,
     worker_type = ?,
+    payment_method = ?,
+    mobile_operator = ?,
+    mobile_account_name = ?,
+    mobile_phone = ?,
+    bank_name = ?,
+    bank_account_name = ?,
+    bank_account_number = ?,
     notes = ?,
     updated_at = NOW(6)
 WHERE company_id = ? AND id = ?
 `
 
 type UpdateEmployeeParams struct {
-	FirstName       string         `json:"first_name"`
-	MiddleName      sql.NullString `json:"middle_name"`
-	LastName        string         `json:"last_name"`
-	PreferredName   sql.NullString `json:"preferred_name"`
-	Gender          sql.NullString `json:"gender"`
-	DateOfBirth     sql.NullTime   `json:"date_of_birth"`
-	MaritalStatus   sql.NullString `json:"marital_status"`
-	Nationality     sql.NullString `json:"nationality"`
-	NationalIDEnc   sql.NullString `json:"national_id_enc"`
-	NationalIDHash  sql.NullString `json:"national_id_hash"`
-	NationalIDLast4 sql.NullString `json:"national_id_last4"`
-	PassportNumber  sql.NullString `json:"passport_number"`
-	Tpin            sql.NullString `json:"tpin"`
-	Phone           sql.NullString `json:"phone"`
-	AltPhone        sql.NullString `json:"alt_phone"`
-	Email           sql.NullString `json:"email"`
-	AddressLine     sql.NullString `json:"address_line"`
-	City            sql.NullString `json:"city"`
-	District        sql.NullString `json:"district"`
-	Region          sql.NullString `json:"region"`
-	PhotoFileID     sql.NullString `json:"photo_file_id"`
-	UserID          sql.NullInt64  `json:"user_id"`
-	LineManagerID   sql.NullInt64  `json:"line_manager_id"`
-	DepartmentID    sql.NullInt64  `json:"department_id"`
-	PositionID      sql.NullInt64  `json:"position_id"`
-	WorkerType      string         `json:"worker_type"`
-	Notes           sql.NullString `json:"notes"`
-	CompanyID       uint64         `json:"company_id"`
-	ID              uint64         `json:"id"`
+	FirstName         string         `json:"first_name"`
+	MiddleName        sql.NullString `json:"middle_name"`
+	LastName          string         `json:"last_name"`
+	PreferredName     sql.NullString `json:"preferred_name"`
+	Gender            sql.NullString `json:"gender"`
+	DateOfBirth       sql.NullTime   `json:"date_of_birth"`
+	MaritalStatus     sql.NullString `json:"marital_status"`
+	Nationality       sql.NullString `json:"nationality"`
+	NationalIDEnc     sql.NullString `json:"national_id_enc"`
+	NationalIDHash    sql.NullString `json:"national_id_hash"`
+	NationalIDLast4   sql.NullString `json:"national_id_last4"`
+	PassportNumber    sql.NullString `json:"passport_number"`
+	Tpin              sql.NullString `json:"tpin"`
+	Phone             sql.NullString `json:"phone"`
+	AltPhone          sql.NullString `json:"alt_phone"`
+	Email             sql.NullString `json:"email"`
+	AddressLine       sql.NullString `json:"address_line"`
+	City              sql.NullString `json:"city"`
+	District          sql.NullString `json:"district"`
+	Region            sql.NullString `json:"region"`
+	PhotoFileID       sql.NullString `json:"photo_file_id"`
+	UserID            sql.NullInt64  `json:"user_id"`
+	LineManagerID     sql.NullInt64  `json:"line_manager_id"`
+	DepartmentID      sql.NullInt64  `json:"department_id"`
+	PositionID        sql.NullInt64  `json:"position_id"`
+	WorkerType        string         `json:"worker_type"`
+	PaymentMethod     sql.NullString `json:"payment_method"`
+	MobileOperator    sql.NullString `json:"mobile_operator"`
+	MobileAccountName sql.NullString `json:"mobile_account_name"`
+	MobilePhone       sql.NullString `json:"mobile_phone"`
+	BankName          sql.NullString `json:"bank_name"`
+	BankAccountName   sql.NullString `json:"bank_account_name"`
+	BankAccountNumber sql.NullString `json:"bank_account_number"`
+	Notes             sql.NullString `json:"notes"`
+	CompanyID         uint64         `json:"company_id"`
+	ID                uint64         `json:"id"`
 }
 
 // A whole-row write, merged in Go from the loaded record and the PATCH body. This
@@ -965,6 +1036,13 @@ func (q *Queries) UpdateEmployee(ctx context.Context, arg UpdateEmployeeParams) 
 		arg.DepartmentID,
 		arg.PositionID,
 		arg.WorkerType,
+		arg.PaymentMethod,
+		arg.MobileOperator,
+		arg.MobileAccountName,
+		arg.MobilePhone,
+		arg.BankName,
+		arg.BankAccountName,
+		arg.BankAccountNumber,
 		arg.Notes,
 		arg.CompanyID,
 		arg.ID,

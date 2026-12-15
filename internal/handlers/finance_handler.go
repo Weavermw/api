@@ -407,7 +407,10 @@ func (h *ProjectsHandler) CreateFiscalYear(w http.ResponseWriter, r *http.Reques
 			periodStart = periodEnd.AddDate(0, 0, 1)
 			periodNo++
 		}
-		return nil
+		// A new fiscal year is often exactly what failed posting events were
+		// waiting for ("no open accounting period covers the posting date") -
+		// send them back through the outbox.
+		return q.RetryAllFailedPostingEventsForCompany(ctx, scope.CompanyID)
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "fiscal year: create failed", "error", err)
@@ -493,6 +496,13 @@ func (h *ProjectsHandler) SetPeriodStatus(w http.ResponseWriter, r *http.Request
 	}); err != nil {
 		httpx.WriteInternalError(w)
 		return
+	}
+	// Reopening a period can unblock events that failed on the closed-period
+	// check; nudge the outbox so they retry without waiting for a rule edit.
+	if req.Status == "open" {
+		if err := h.q.RetryAllFailedPostingEventsForCompany(ctx, scope.CompanyID); err != nil {
+			slog.ErrorContext(ctx, "period reopen: posting event retry failed", "error", err)
+		}
 	}
 	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"status": req.Status})
 }
@@ -952,6 +962,7 @@ type bankAccountView struct {
 	Currency       string `json:"currency"`
 	OpeningBalance string `json:"opening_balance"`
 	Status         string `json:"status"`
+	HasGLAccount   bool   `json:"has_gl_account"`
 }
 
 // ListBankAccounts GET /v1/finance/bank-accounts
@@ -974,7 +985,7 @@ func (h *ProjectsHandler) ListBankAccounts(w http.ResponseWriter, r *http.Reques
 			PublicID: publicID(ba.PublicID), Kind: ba.AccountKind, Name: ba.Name,
 			BankName: nullStr(ba.BankName), Last4: nullStr(ba.AccountLast4),
 			Currency: ba.Currency, OpeningBalance: ba.OpeningBalance,
-			Status: ba.Status,
+			Status: ba.Status, HasGLAccount: ba.GlAccountID.Valid,
 		})
 	}
 	httpx.WriteSuccess(w, http.StatusOK, map[string]any{"bank_accounts": out})
@@ -1042,6 +1053,17 @@ func (h *ProjectsHandler) CreateBankAccount(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		glAccountID = sql.NullInt64{Int64: int64(account.ID), Valid: true}
+	}
+	if !glAccountID.Valid {
+		// No explicit GL account: link the seeded default for this kind so the
+		// account can fund payments and post to the ledger straight away.
+		if id, err := defaultGLAccountID(ctx, h.q, scope.CompanyID, bankKindDefaultGLCode[kind]); err != nil {
+			slog.ErrorContext(ctx, "bank account: resolve default GL account", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		} else if id != 0 {
+			glAccountID = sql.NullInt64{Int64: int64(id), Valid: true}
+		}
 	}
 	opening := decVal(req.OpeningBalance)
 	if opening.IsNegative() {
@@ -1321,6 +1343,7 @@ func (h *ProjectsHandler) CreatePaymentBatch(w http.ResponseWriter, r *http.Requ
 			whtAmount  decimal.Decimal
 		}
 		allocsBySupplier := make(map[uint64][]payAlloc)
+		seenInvoices := make(map[uint64]bool)
 		totalAmount := decimal.Zero
 		totalWht := decimal.Zero
 		for _, a := range req.Allocations {
@@ -1337,8 +1360,27 @@ func (h *ProjectsHandler) CreatePaymentBatch(w http.ResponseWriter, r *http.Requ
 			if inv.Status != "approved" {
 				return errf("invoice %s is not approved", inv.SupplierInvoiceNumber)
 			}
+			if seenInvoices[inv.ID] {
+				return errf("invoice %s is allocated more than once", inv.SupplierInvoiceNumber)
+			}
+			seenInvoices[inv.ID] = true
 			amt := decVal(a.Amount)
 			wht := decVal(a.WhtAmount)
+			if !amt.IsPositive() {
+				return errf("payment amount for invoice %s must be positive", inv.SupplierInvoiceNumber)
+			}
+			if wht.IsNegative() || wht.GreaterThan(amt) {
+				return errf("wht_amount for invoice %s must be between 0 and the payment amount", inv.SupplierInvoiceNumber)
+			}
+			outstandingStr, err := q.GetSupplierInvoiceOutstanding(ctx, db.GetSupplierInvoiceOutstandingParams{
+				CompanyID: scope.CompanyID, ID: inv.ID,
+			})
+			if err != nil {
+				return err
+			}
+			if amt.GreaterThan(decVal(outstandingStr)) {
+				return errf("payment for invoice %s exceeds its outstanding balance of %s", inv.SupplierInvoiceNumber, outstandingStr)
+			}
 			allocsBySupplier[inv.SupplierID] = append(allocsBySupplier[inv.SupplierID], payAlloc{
 				supplierID: inv.SupplierID, invoiceID: inv.ID, amount: amt, whtAmount: wht,
 			})
@@ -1535,9 +1577,9 @@ func (h *ProjectsHandler) ReleasePaymentBatch(w http.ResponseWriter, r *http.Req
 		if err != nil {
 			return err
 		}
-		bankGLAccountID := uint64(0)
-		if bankAccount.GlAccountID.Valid {
-			bankGLAccountID = uint64(bankAccount.GlAccountID.Int64)
+		bankGLAccountID, err := bankAccountGLAccountID(ctx, q, scope.CompanyID, bankAccount)
+		if err != nil {
+			return err
 		}
 		postingDate := tenantNow()
 		for _, p := range payments {
@@ -2187,8 +2229,28 @@ func (h *ProjectsHandler) CreateClientReceipt(w http.ResponseWriter, r *http.Req
 			return
 		}
 		bankAccountID = sql.NullInt64{Int64: int64(ba.ID), Valid: true}
-		if ba.GlAccountID.Valid {
-			bankGLAccountID = uint64(ba.GlAccountID.Int64)
+		var gErr error
+		bankGLAccountID, gErr = bankAccountGLAccountID(ctx, h.q, scope.CompanyID, ba)
+		if gErr != nil {
+			slog.ErrorContext(ctx, "receipt: resolve bank ledger account", "error", gErr)
+			httpx.WriteInternalError(w)
+			return
+		}
+	}
+	if bankGLAccountID == 0 {
+		// No bank account named: fall back to the seeded account matching the
+		// receipt method so the posting never stalls.
+		fallback := "1020"
+		if method == "cash" {
+			fallback = "1010"
+		} else if method == "mobile_money" {
+			fallback = "1030"
+		}
+		bankGLAccountID, err = defaultGLAccountID(ctx, h.q, scope.CompanyID, fallback)
+		if err != nil {
+			slog.ErrorContext(ctx, "receipt: resolve default ledger account", "error", err)
+			httpx.WriteInternalError(w)
+			return
 		}
 	}
 	number := strings.TrimSpace(req.ReceiptNumber)
@@ -2250,4 +2312,83 @@ func (h *ProjectsHandler) CreateClientReceipt(w http.ResponseWriter, r *http.Req
 // account numbers get the same treatment as supplier payment details.
 func (h *ProjectsHandler) encryptField(ctx context.Context, plain string) (string, error) {
 	return h.hrFields.Seal(plain)
+}
+
+// --- Payroll payments ---------------------------------------------------------
+
+// ListFinancePayrollRuns GET /v1/finance/payroll-runs
+// The finance-side view of payroll: approved runs awaiting payment confirmation
+// plus the paid history. Read access follows the payroll permissions rather
+// than finance.view so salary data stays inside the HR payroll domain.
+func (h *ProjectsHandler) ListFinancePayrollRuns(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	page, err := httpx.ParsePagination(r)
+	if err != nil {
+		httpx.WriteBadRequest(w, "limit and offset must be positive numbers")
+		return
+	}
+	rows, err := h.q.ListPayrollRuns(ctx, db.ListPayrollRunsParams{
+		CompanyID: scope.CompanyID, Column2: "", FINDINSET: "",
+		Limit: int32(page.Limit), Offset: int32(page.Offset),
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "finance payroll runs: list failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	type runView struct {
+		PublicID                string `json:"public_id"`
+		RunNumber               string `json:"run_number"`
+		PayGroupName            string `json:"pay_group_name"`
+		RunType                 string `json:"run_type"`
+		PeriodStart             string `json:"period_start"`
+		PeriodEnd               string `json:"period_end"`
+		PayDate                 string `json:"pay_date"`
+		EmployeeCount           uint32 `json:"employee_count"`
+		TotalGross              string `json:"total_gross"`
+		TotalPaye               string `json:"total_paye"`
+		TotalPension            string `json:"total_pension"`
+		TotalNet                string `json:"total_net"`
+		Status                  string `json:"status"`
+		PaymentAwaitingApproval bool   `json:"payment_awaiting_approval"`
+		PaymentRequestID        string `json:"payment_request_id,omitempty"`
+		ApprovedAt              any    `json:"approved_at"`
+		PaidAt                  any    `json:"paid_at"`
+	}
+	out := make([]runView, 0, len(rows))
+	for _, row := range rows {
+		if row.Status != "approved" && row.Status != "paid" && row.Status != "closed" {
+			continue
+		}
+		view := runView{
+			PublicID: publicID(row.PublicID), RunNumber: row.RunNumber,
+			PayGroupName: row.PayGroupName, RunType: row.RunType,
+			PeriodStart: row.PeriodStart.Format("2006-01-02"),
+			PeriodEnd:   row.PeriodEnd.Format("2006-01-02"),
+			PayDate:     row.PayDate.Format("2006-01-02"),
+			EmployeeCount: row.EmployeeCount,
+			TotalGross:    row.TotalGross,
+			TotalPaye:     row.TotalPaye,
+			TotalPension:  row.TotalPension,
+			TotalNet:      row.TotalNet,
+			Status:        row.Status,
+			ApprovedAt: nullTimeRFC3339(row.ApprovedAt), PaidAt: nullTimeRFC3339(row.PaidAt),
+		}
+		if row.Status == "approved" {
+			if req, err := h.q.GetLatestApprovalRequestForEntity(ctx, db.GetLatestApprovalRequestForEntityParams{
+				CompanyID:  scope.CompanyID,
+				EntityType: sql.NullString{String: ApprovalEntityPayrollPayment, Valid: true},
+				EntityID:   row.ID,
+			}); err == nil && req.Status == "pending" {
+				view.PaymentAwaitingApproval = true
+				view.PaymentRequestID = publicID(req.PublicID)
+			}
+		}
+		out = append(out, view)
+	}
+	httpx.WriteSuccess(w, http.StatusOK, map[string]any{"payroll_runs": out})
 }

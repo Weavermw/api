@@ -1,6 +1,6 @@
 # Audit Logging Service
 
-The audit logging service provides a centralized, easy-to-use way to track all important actions in the BuildFlow system. This ensures compliance, security monitoring, and debugging capabilities across all modules.
+The audit logging service provides a centralized, easy-to-use way to track all important actions in the Weaver360 system. This ensures compliance, security monitoring, and debugging capabilities across all modules.
 
 ## Overview
 

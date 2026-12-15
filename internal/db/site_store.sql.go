@@ -119,19 +119,26 @@ WHERE m.company_id = ?
   AND (? IS NULL OR m.direction = ?)
   AND (? IS NULL OR m.movement_date >= ?)
   AND (? IS NULL OR m.movement_date <= ?)
+  AND (? = 0 OR m.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.project_id = ?
+      AND ssa.user_id = ?))
 ORDER BY m.movement_date DESC, m.created_at DESC
 LIMIT ? OFFSET ?
 `
 
 type ListSiteStoreMovementsParams struct {
-	CompanyID uint64         `json:"company_id"`
-	ProjectID uint64         `json:"project_id"`
-	SiteID    sql.NullInt64  `json:"site_id"`
-	Direction sql.NullString `json:"direction"`
-	FromDate  sql.NullTime   `json:"from_date"`
-	ToDate    sql.NullTime   `json:"to_date"`
-	Limit     int32          `json:"limit"`
-	Offset    int32          `json:"offset"`
+	CompanyID      uint64         `json:"company_id"`
+	ProjectID      uint64         `json:"project_id"`
+	SiteID         sql.NullInt64  `json:"site_id"`
+	Direction      sql.NullString `json:"direction"`
+	FromDate       sql.NullTime   `json:"from_date"`
+	ToDate         sql.NullTime   `json:"to_date"`
+	ScopeUserID    uint64         `json:"scope_user_id"`
+	ScopeProjectID uint64         `json:"scope_project_id"`
+	Limit          int32          `json:"limit"`
+	Offset         int32          `json:"offset"`
 }
 
 type ListSiteStoreMovementsRow struct {
@@ -161,6 +168,10 @@ func (q *Queries) ListSiteStoreMovements(ctx context.Context, arg ListSiteStoreM
 		arg.FromDate,
 		arg.ToDate,
 		arg.ToDate,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeProjectID,
+		arg.ScopeUserID,
 		arg.Limit,
 		arg.Offset,
 	)
@@ -213,14 +224,21 @@ LEFT JOIN units_of_measure u ON u.company_id = m.company_id AND u.id = ci.unit_i
 WHERE m.company_id = ?
   AND m.project_id = ?
   AND (? IS NULL OR m.site_id = ?)
+  AND (? = 0 OR m.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = ?
+      AND ssa.project_id = ?
+      AND ssa.user_id = ?))
 GROUP BY s.id, s.name, COALESCE(ci.name, m.item), COALESCE(u.code, m.unit)
 ORDER BY s.name, item
 `
 
 type ListSiteStoreStockParams struct {
-	CompanyID uint64        `json:"company_id"`
-	ProjectID uint64        `json:"project_id"`
-	SiteID    sql.NullInt64 `json:"site_id"`
+	CompanyID      uint64        `json:"company_id"`
+	ProjectID      uint64        `json:"project_id"`
+	SiteID         sql.NullInt64 `json:"site_id"`
+	ScopeUserID    uint64        `json:"scope_user_id"`
+	ScopeProjectID uint64        `json:"scope_project_id"`
 }
 
 type ListSiteStoreStockRow struct {
@@ -243,6 +261,10 @@ func (q *Queries) ListSiteStoreStock(ctx context.Context, arg ListSiteStoreStock
 		arg.ProjectID,
 		arg.SiteID,
 		arg.SiteID,
+		arg.ScopeUserID,
+		arg.CompanyID,
+		arg.ScopeProjectID,
+		arg.ScopeUserID,
 	)
 	if err != nil {
 		return nil, err

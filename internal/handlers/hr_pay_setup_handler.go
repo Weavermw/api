@@ -183,6 +183,18 @@ func (h *HRHandler) listPaySetups(w http.ResponseWriter, r *http.Request, scope 
 		filters.PayGroupID = id
 	}
 
+	// The employee filter is a public id like every other reference in this API.
+	// The dedicated /employees/{id}/pay-setups route forces it server-side; the
+	// generic list honours the same parameter so callers get one behaviour.
+	if raw := first(query, "employee"); raw != "" && !forcedEmployee.Valid {
+		id, err := h.refEmployee(ctx, scope.CompanyID, "employee", raw)
+		if err != nil {
+			h.refFailure(ctx, w, err)
+			return
+		}
+		filters.EmployeeID = id
+	}
+
 	total, err := h.q.CountPaySetups(ctx, filters)
 	if err != nil {
 		slog.ErrorContext(ctx, "list pay setups: count failed", "error", err)

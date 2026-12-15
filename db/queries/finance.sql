@@ -195,7 +195,12 @@ SET status = 'pending', journal_entry_id = NULL, error = NULL, processed_at = NU
 WHERE company_id = ? AND event_type = ? AND status = 'failed';
 
 -- name: ListPostingRules :many
-SELECT * FROM posting_rules WHERE company_id = sqlc.arg('company_id') AND (sqlc.arg('event_type') = '' OR event_type = sqlc.arg('event_type')) AND is_active = 1;
+SELECT id, company_id, event_type, COALESCE(condition_json, 'null') AS condition_json,
+       debit_account_id, credit_account_id, amount_source, is_active, created_at, updated_at
+FROM posting_rules
+WHERE company_id = sqlc.arg('company_id')
+  AND (sqlc.arg('event_type') = '' OR event_type = sqlc.arg('event_type'))
+  AND is_active = 1;
 
 -- name: UpsertPostingRule :exec
 INSERT INTO posting_rules (company_id, event_type, condition_json, debit_account_id, credit_account_id, amount_source, is_active)
@@ -446,3 +451,24 @@ UPDATE finance_payments SET reference = ? WHERE company_id = ? AND id = ?;
 
 -- name: GetPaymentByPublicID :one
 SELECT * FROM finance_payments WHERE company_id = ? AND public_id = ?;
+
+-- name: ListPostingEvents :many
+SELECT pe.id, pe.event_type, pe.source_type, pe.source_id, pe.status,
+       pe.error, pe.attempts, pe.created_at, pe.processed_at,
+       je.public_id AS journal_public_id, je.entry_number AS journal_entry_number
+FROM posting_events pe
+LEFT JOIN journal_entries je ON je.company_id = pe.company_id AND je.id = pe.journal_entry_id
+WHERE pe.company_id = sqlc.arg('company_id')
+  AND (sqlc.arg('status') = '' OR pe.status = sqlc.arg('status'))
+ORDER BY pe.id DESC
+LIMIT ? OFFSET ?;
+
+-- name: CountPostingEvents :one
+SELECT COUNT(*) FROM posting_events pe
+WHERE pe.company_id = sqlc.arg('company_id')
+  AND (sqlc.arg('status') = '' OR pe.status = sqlc.arg('status'));
+
+-- name: RetryAllFailedPostingEventsForCompany :exec
+UPDATE posting_events
+SET status = 'pending', journal_entry_id = NULL, error = NULL, processed_at = NULL
+WHERE company_id = ? AND status = 'failed';

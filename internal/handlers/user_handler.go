@@ -6,11 +6,14 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/konzani/buildflow/internal/audit"
 	"github.com/konzani/buildflow/internal/db"
 	"github.com/konzani/buildflow/internal/httpx"
+	"github.com/konzani/buildflow/internal/mail"
 	"github.com/konzani/buildflow/internal/rbac"
 )
 
@@ -500,6 +503,97 @@ func (h *UserHandler) resolveAssignableRole(w http.ResponseWriter, r *http.Reque
 	}
 
 	return role, true
+}
+
+// ResetMemberPassword mails the member a one-click link that opens the
+// reset-password screen. The token is a normal reset_password auth token, so it
+// works exactly like the self-service forgot-password flow - it just lets an
+// administrator trigger it for somebody who cannot get in.
+// POST /v1/users/members/{public_id}/reset-password
+func (h *UserHandler) ResetMemberPassword(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+
+	targetPublicID, ok := parsePublicID(w, r.PathValue("public_id"))
+	if !ok {
+		return
+	}
+
+	target, err := h.q.GetCompanyMemberByPublicID(ctx, db.GetCompanyMemberByPublicIDParams{
+		CompanyID: scope.CompanyID,
+		PublicID:  targetPublicID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		httpx.WriteNotFound(w, "member")
+		return
+	}
+	if err != nil {
+		httpx.WriteInternalError(w)
+		return
+	}
+
+	user, err := h.q.GetUserByID(ctx, target.UserID)
+	if err != nil {
+		httpx.WriteInternalError(w)
+		return
+	}
+	if user.Status != "active" || user.DeletedAt.Valid {
+		httpx.WriteError(w, http.StatusConflict, "this account is not active")
+		return
+	}
+
+	raw, err := h.jwt.GenerateRefreshToken()
+	if err != nil {
+		httpx.WriteInternalError(w)
+		return
+	}
+	if err := h.q.CreateAuthToken(ctx, db.CreateAuthTokenParams{
+		UserID:    user.ID,
+		Purpose:   "reset_password",
+		TokenHash: hashToken(raw),
+		ExpiresAt: time.Now().Add(resetTokenTTL),
+	}); err != nil {
+		slog.ErrorContext(ctx, "member password reset: token insert failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+
+	h.auditOf(r, scope, "auth.password_reset_requested", "member", publicID(target.PublicID), map[string]interface{}{
+		"email": target.UserEmail,
+	})
+
+	companyName := ""
+	if c, err := h.q.GetCompanyByID(ctx, scope.CompanyID); err == nil {
+		companyName = c.Name
+	}
+	go sendPasswordResetEmail(context.Background(), h.mailer, user.Email, user.FirstName, companyName, raw)
+
+	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"message": "reset link sent"})
+}
+
+// sendPasswordResetEmail mails the reset link. The link hits the public
+// reset-password screen; the API base is only needed by flows that bounce
+// through an API GET, which this one does not.
+func sendPasswordResetEmail(ctx context.Context, m *mail.Mailer, to, firstName, companyName, token string) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	webBase := strings.TrimRight(os.Getenv("PUBLIC_WEB_URL"), "/")
+	if webBase == "" {
+		webBase = "http://localhost:5173"
+	}
+	resetURL := webBase + "/reset-password?token=" + token
+
+	subject, textBody, htmlBody := mail.ResetPasswordEmail(firstName, companyName, resetURL)
+	if err := m.SendHTML(to, subject, textBody, htmlBody); err != nil {
+		slog.ErrorContext(ctx, "password reset email failed", "error", err, "to", to)
+		return
+	}
+	slog.InfoContext(ctx, "password reset email sent", "to", to)
 }
 
 func validMemberStatus(status string) bool {

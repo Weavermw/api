@@ -40,6 +40,10 @@ var starterApprovalRules = []seedApprovalRule{
 	{ApprovalEntitySiteRequest, 1, "project_role:project_manager"},
 	{ApprovalEntitySiteReport, 1, "project_role:project_manager"},
 	{ApprovalEntityTender, 1, "project_role:project_manager"},
+	{ApprovalEntityPayrollRun, 1, "role:accountant"},
+	{ApprovalEntityPayrollPayment, 1, "role:accountant"},
+	{ApprovalEntityFleetFuelLog, 1, "role:accountant"},
+	{ApprovalEntityFleetMaintenanceLog, 1, "role:accountant"},
 }
 
 var starterCatalogCategories = []struct {

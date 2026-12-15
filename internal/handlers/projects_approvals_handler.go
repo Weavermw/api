@@ -57,11 +57,16 @@ var knownApprovalEntities = map[string]bool{
 	ApprovalEntitySiteRequest:         true,
 	ApprovalEntitySiteReport:          true,
 	ApprovalEntityTender:              true,
+	ApprovalEntityPayrollRun:          true,
+	ApprovalEntityPayrollPayment:      true,
+	ApprovalEntityFleetFuelLog:        true,
+	ApprovalEntityFleetMaintenanceLog: true,
 }
 
 var projectRoles = map[string]bool{
 	"project_manager": true, "site_engineer": true, "site_supervisor": true,
-	"quantity_surveyor": true, "storekeeper": true, "procurement": true, "viewer": true,
+	"quantity_surveyor": true, "storekeeper": true, "procurement": true,
+	"finance": true, "administration": true, "viewer": true,
 }
 
 // --- Engine core (called inside the submitter's transaction) -----------------
@@ -316,6 +321,18 @@ func (h *ProjectsHandler) recordApprovalPacket(ctx context.Context, q *db.Querie
 		}
 		packet["change_order"] = changeOrderPacket
 	}
+	if request.EntityType == ApprovalEntityPayrollRun || request.EntityType == ApprovalEntityPayrollPayment {
+		if run, err := q.GetPayrollRun(ctx, db.GetPayrollRunParams{
+			CompanyID: request.CompanyID, ID: request.EntityID,
+		}); err == nil {
+			packet["run_number"] = run.RunNumber
+			packet["pay_group"] = run.PayGroupName
+			packet["period_start"] = run.PeriodStart.Format("2006-01-02")
+			packet["period_end"] = run.PeriodEnd.Format("2006-01-02")
+			packet["employee_count"] = run.EmployeeCount
+			packet["total_net"] = run.TotalNet
+		}
+	}
 	payload, err := json.Marshal(packet)
 	if err != nil {
 		return err
@@ -459,9 +476,170 @@ func (h *ProjectsHandler) applyApprovalOutcome(ctx context.Context, q *db.Querie
 			Status: status, CompanyID: request.CompanyID,
 			ApprovalRequestID: sql.NullInt64{Int64: int64(request.ID), Valid: true},
 		})
+	case ApprovalEntityPayrollRun:
+		return h.applyPayrollRunOutcome(ctx, q, request, status, actedByUserID)
+	case ApprovalEntityPayrollPayment:
+		return h.applyPayrollPaymentOutcome(ctx, q, request, status, actedByUserID)
+	case ApprovalEntityFleetFuelLog, ApprovalEntityFleetMaintenanceLog:
+		return h.applyFleetLogOutcome(ctx, q, request, status, actedByUserID, comment)
 	default:
 		return nil
 	}
+}
+
+// applyPayrollRunOutcome moves the payroll run with the engine's verdict.
+// Approval flips calculated -> approved and enqueues the same finance
+// postings the HR approve endpoint does; rejection, return and cancellation
+// all cancel the run, because a calculated run has no editable state - a
+// corrected run is a new run.
+func (h *ProjectsHandler) applyPayrollRunOutcome(ctx context.Context, q *db.Queries,
+	request db.ApprovalRequest, status string, actedByUserID sql.NullInt64) error {
+
+	if status == "approved" {
+		run, err := q.GetPayrollRun(ctx, db.GetPayrollRunParams{
+			CompanyID: request.CompanyID, ID: request.EntityID,
+		})
+		if err != nil {
+			return err
+		}
+		// Doc 16 rule 4 is stricter here than anywhere else in the engine:
+		// chk_pr_not_self_approved plus chk_pr_lifecycle leave no valid value
+		// for a self-approval, so the calculator can never approve - not even
+		// the owner. decideApproval blocks this earlier; the check stays as a
+		// defensive backstop inside the same transaction.
+		if !actedByUserID.Valid {
+			return errf("payroll runs require a named approver and cannot be auto-approved")
+		}
+		if run.CalculatedByUserID.Valid &&
+			uint64(run.CalculatedByUserID.Int64) == uint64(actedByUserID.Int64) {
+			return errApprovalSelfDecide
+		}
+		res, err := q.ApprovePayrollRun(ctx, db.ApprovePayrollRunParams{
+			ApprovedByUserID: actedByUserID,
+			CompanyID:        request.CompanyID,
+			ID:               request.EntityID,
+		})
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return errf("payroll run can no longer be approved")
+		}
+		full, err := q.GetPayrollRunByPublicID(ctx, db.GetPayrollRunByPublicIDParams{
+			CompanyID: request.CompanyID, PublicID: run.PublicID,
+		})
+		if err != nil {
+			return err
+		}
+		actor := uint64(0)
+		if actedByUserID.Valid {
+			actor = uint64(actedByUserID.Int64)
+		}
+		if err := enqueuePayrollPostingEvents(ctx, q, full, actor, false); err != nil {
+			return err
+		}
+		// An approved final settlement ends the employment it pays out.
+		if full.RunType == "final_settlement" {
+			if err := settleFinalRunContracts(ctx, q, request.CompanyID, request.EntityID, full.PeriodEnd); err != nil {
+				return err
+			}
+		}
+		// Escalate to finance: an approved run opens a payroll_payment
+		// request so the accountant confirms the actual payment in the same
+		// inbox. Companies without a payroll_payment rule keep the legacy
+		// direct "Mark paid" path.
+		if run.CalculatedByUserID.Valid {
+			if _, err := h.submitApproval(ctx, q, request.CompanyID,
+				uint64(run.CalculatedByUserID.Int64), ApprovalEntityPayrollPayment,
+				request.EntityID, sql.NullInt64{}, full.TotalNet); err != nil {
+				if !errors.Is(err, errNoApprovalRule) {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if _, err := q.CancelPayrollRun(ctx, db.CancelPayrollRunParams{
+		CompanyID: request.CompanyID, ID: request.EntityID,
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// applyPayrollPaymentOutcome is the finance end of the payroll chain. An
+// approval marks the run paid and posts the payroll_payment ledger event -
+// the same writes the HR "Mark paid" endpoint performs. A rejection leaves
+// the run 'approved': the payroll itself was already approved, only the
+// payment was refused, so finance can settle it directly or raise the
+// request again.
+func (h *ProjectsHandler) applyPayrollPaymentOutcome(ctx context.Context, q *db.Queries,
+	request db.ApprovalRequest, status string, actedByUserID sql.NullInt64) error {
+
+	if status != "approved" {
+		return nil
+	}
+	run, err := q.GetPayrollRun(ctx, db.GetPayrollRunParams{
+		CompanyID: request.CompanyID, ID: request.EntityID,
+	})
+	if err != nil {
+		return err
+	}
+	if !actedByUserID.Valid {
+		return errf("payroll payments require a named approver and cannot be auto-approved")
+	}
+	// Same segregation as the HR pay endpoint: whoever calculated the run
+	// cannot be the one who pays it - unless they hold the owner role, which
+	// doc 16 treats as an informed exception across the whole payroll chain.
+	if run.CalculatedByUserID.Valid &&
+		uint64(run.CalculatedByUserID.Int64) == uint64(actedByUserID.Int64) {
+		member, merr := q.GetCompanyMember(ctx, db.GetCompanyMemberParams{
+			CompanyID: request.CompanyID, UserID: uint64(actedByUserID.Int64),
+		})
+		if merr != nil || member.RoleCode != "owner" {
+			return errApprovalSelfDecide
+		}
+	}
+	// Finance must name the account funding the payment before the request is
+	// approved; the payroll_payment posting credits that account's ledger
+	// account, which is what reduces its balance.
+	payBank, err := payrollPaymentBankAccount(ctx, q, request.CompanyID, run.PaymentBankAccountID)
+	if err != nil {
+		return err
+	}
+	res, err := q.MarkPayrollRunPaid(ctx, db.MarkPayrollRunPaidParams{
+		CompanyID: request.CompanyID, ID: request.EntityID,
+	})
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return errf("only an approved payroll run can be marked paid")
+	}
+	if err := q.MarkPayrollItemsPaid(ctx, db.MarkPayrollItemsPaidParams{
+		PaymentReference: sql.NullString{},
+		CompanyID:        request.CompanyID, RunID: request.EntityID,
+	}); err != nil {
+		return err
+	}
+	full, err := q.GetPayrollRunByPublicID(ctx, db.GetPayrollRunByPublicIDParams{
+		CompanyID: request.CompanyID, PublicID: run.PublicID,
+	})
+	if err != nil {
+		return err
+	}
+	if err := finalizePayrollRunSources(ctx, q, request.CompanyID, request.EntityID,
+		full.PayDate, full.TaxMonth, uint64(actedByUserID.Int64)); err != nil {
+		return err
+	}
+	return enqueueFinancePostingEvent(ctx, q, request.CompanyID, "payroll_payment",
+		"payroll_run", request.EntityID, decVal(full.TotalNet), full.PayDate,
+		"Payroll run "+full.RunNumber+" via "+payBank.Name, uint64(actedByUserID.Int64),
+		0, 0, uint64(payBank.GlAccountID.Int64))
 }
 
 // --- Decide endpoints ---------------------------------------------------------
@@ -696,6 +874,21 @@ func (h *ProjectsHandler) decideApproval(w http.ResponseWriter, r *http.Request,
 					return err
 				}
 			}
+		} else if request.EntityType == ApprovalEntityPayrollRun {
+			if !h.callerHas(ctx, rbac.HRPayrollApprove) {
+				permissionDeniedFor = rbac.HRPayrollApprove
+				return errApprovalPermissionDenied
+			}
+		} else if request.EntityType == ApprovalEntityPayrollPayment {
+			if !h.callerHas(ctx, rbac.HRPayrollPay) {
+				permissionDeniedFor = rbac.HRPayrollPay
+				return errApprovalPermissionDenied
+			}
+		} else if request.EntityType == ApprovalEntityFleetFuelLog || request.EntityType == ApprovalEntityFleetMaintenanceLog {
+			if !h.callerHas(ctx, rbac.FleetView) {
+				permissionDeniedFor = rbac.FleetView
+				return errApprovalPermissionDenied
+			}
 		} else if !h.callerHas(ctx, rbac.ProcurementView) {
 			permissionDeniedFor = rbac.ProcurementView
 			return errApprovalPermissionDenied
@@ -704,7 +897,11 @@ func (h *ProjectsHandler) decideApproval(w http.ResponseWriter, r *http.Request,
 		// Separation of duties (doc 16): the person who raised it cannot be the
 		// person who says yes - unless they hold the company's owner role, which
 		// the specification treats as an informed exception, not an oversight.
-		if request.RequestedByUserID == scope.UserID && scope.RoleCode != "owner" {
+		// Payroll runs used to be the exception to the exception because a CHECK
+		// constraint made calculator self-approval impossible even for the owner;
+		// that constraint is gone now and the owner exception applies uniformly.
+		ownerMaySelfDecide := scope.RoleCode == "owner"
+		if request.RequestedByUserID == scope.UserID && !ownerMaySelfDecide {
 			return errApprovalSelfDecide
 		}
 
@@ -874,6 +1071,11 @@ func (h *ProjectsHandler) decideApproval(w http.ResponseWriter, r *http.Request,
 		return nil
 	})
 	if err != nil {
+		var ue *boqUserError
+		if errors.As(err, &ue) {
+			httpx.WriteError(w, http.StatusConflict, ue.Error())
+			return
+		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			httpx.WriteNotFound(w, "approval request")
@@ -900,8 +1102,23 @@ func (h *ProjectsHandler) decideApproval(w http.ResponseWriter, r *http.Request,
 
 	h.auditOf(r, scope, ActionApprovalDecide, EntityApprovalReq, publicID(acted.PublicID),
 		map[string]interface{}{"decision": decision, "entity_type": acted.EntityType})
-	if finalStatus != "pending" && finalStatus != "" && acted.EntityType == ApprovalEntityPurchaseRequisition {
+	if finalStatus != "pending" && finalStatus != "" &&
+		(acted.EntityType == ApprovalEntityPurchaseRequisition ||
+			acted.EntityType == ApprovalEntityPayrollRun ||
+			acted.EntityType == ApprovalEntityPayrollPayment) {
 		h.notifyApprovalOutcome(ctx, scope, acted, finalStatus, req.Comment)
+	}
+	// A just-approved payroll run escalates to finance as a payroll_payment
+	// request inside the same transaction; now that it has committed, email
+	// the payment approvers frozen on its first step.
+	if acted.EntityType == ApprovalEntityPayrollRun && finalStatus == "approved" {
+		if latest, lerr := h.q.GetLatestApprovalRequestForEntity(ctx, db.GetLatestApprovalRequestForEntityParams{
+			CompanyID:  scope.CompanyID,
+			EntityType: sql.NullString{String: ApprovalEntityPayrollPayment, Valid: true},
+			EntityID:   acted.EntityID,
+		}); lerr == nil && latest.Status == "pending" {
+			h.notifyApprovalRequested(ctx, scope, latest)
+		}
 	}
 	httpx.WriteSuccess(w, http.StatusOK, map[string]string{"status": finalStatus})
 }
@@ -1028,6 +1245,11 @@ func (h *ProjectsHandler) CancelApproval(w http.ResponseWriter, r *http.Request)
 				}
 				return err
 			}
+		} else if request.EntityType == ApprovalEntityFleetFuelLog || request.EntityType == ApprovalEntityFleetMaintenanceLog {
+			if !h.callerHas(ctx, rbac.FleetManage) {
+				permissionDeniedFor = rbac.FleetManage
+				return errApprovalPermissionDenied
+			}
 		} else if !h.callerHas(ctx, rbac.ProcurementView) {
 			permissionDeniedFor = rbac.ProcurementView
 			return errApprovalPermissionDenied
@@ -1091,20 +1313,36 @@ func (h *ProjectsHandler) ListApprovalInbox(w http.ResponseWriter, r *http.Reque
 
 	// Callers without procurement.view only see the entity families their own
 	// permissions cover: site approvers get the site flows, tender approvers
-	// get tenders, and somebody holding both gets both. The step match in the
-	// query is still what decides whether an item is actionable.
+	// get tenders, payroll approvers get payroll runs, and somebody holding
+	// several gets all of them. The step match in the query is still what
+	// decides whether an item is actionable.
+	var allowed []string
+	if h.callerHas(ctx, rbac.TendersView) || h.callerHas(ctx, rbac.TendersManage) || h.callerHas(ctx, rbac.TendersApprove) {
+		allowed = append(allowed, ApprovalEntityTender)
+		if h.callerHas(ctx, rbac.SitesView) {
+			allowed = append(allowed, ApprovalEntitySiteRequest, ApprovalEntitySiteReport)
+		}
+	} else if h.callerHas(ctx, rbac.SitesView) {
+		allowed = append(allowed, ApprovalEntitySiteRequest, ApprovalEntitySiteReport)
+	}
+	if h.callerHas(ctx, rbac.HRPayrollApprove) {
+		allowed = append(allowed, ApprovalEntityPayrollRun)
+	}
+	if h.callerHas(ctx, rbac.HRPayrollPay) {
+		allowed = append(allowed, ApprovalEntityPayrollPayment)
+	}
+	if h.callerHas(ctx, rbac.BOQApprove) {
+		allowed = append(allowed, ApprovalEntityBOQRevision)
+	}
+	if h.callerHas(ctx, rbac.FleetView) {
+		allowed = append(allowed, ApprovalEntityFleetFuelLog, ApprovalEntityFleetMaintenanceLog)
+	}
 	var entityTypes sql.NullString
 	switch {
 	case h.callerHas(ctx, rbac.ProcurementView):
 		// nil: every entity type
-	case h.callerHas(ctx, rbac.TendersView) || h.callerHas(ctx, rbac.TendersManage) || h.callerHas(ctx, rbac.TendersApprove):
-		if h.callerHas(ctx, rbac.SitesView) {
-			entityTypes = sql.NullString{String: "site_request,site_report,tender", Valid: true}
-		} else {
-			entityTypes = sql.NullString{String: "tender", Valid: true}
-		}
-	case h.callerHas(ctx, rbac.SitesView):
-		entityTypes = sql.NullString{String: "site_request,site_report", Valid: true}
+	case len(allowed) > 0:
+		entityTypes = sql.NullString{String: strings.Join(allowed, ","), Valid: true}
 	default:
 		httpx.WriteForbidden(w, rbac.SitesView)
 		return
@@ -1175,7 +1413,7 @@ func (h *ProjectsHandler) resolveApprovalEntity(ctx context.Context, companyID u
 		}
 	case ApprovalEntityMaterialRequest:
 		if row, err := h.q.GetMaterialRequest(ctx, db.GetMaterialRequestParams{CompanyID: companyID, ID: entityID}); err == nil {
-			return publicID(row.PublicID), fmt.Sprintf("%s — %s", row.RequestNumber, row.Reason)
+			return publicID(row.PublicID), fmt.Sprintf("%s — %s", row.RequestNumber, nullStrStr(row.Reason))
 		}
 	case ApprovalEntityPurchaseOrder:
 		if row, err := h.q.GetPurchaseOrder(ctx, db.GetPurchaseOrderParams{CompanyID: companyID, ID: entityID}); err == nil {
@@ -1184,6 +1422,32 @@ func (h *ProjectsHandler) resolveApprovalEntity(ctx context.Context, companyID u
 	case ApprovalEntityTender:
 		if row, err := h.q.GetTenderByID(ctx, db.GetTenderByIDParams{CompanyID: companyID, ID: entityID}); err == nil {
 			return publicID(row.PublicID), fmt.Sprintf("%s — %s", row.TenderNumber, row.Title)
+		}
+	case ApprovalEntityPayrollRun, ApprovalEntityPayrollPayment:
+		if run, err := h.q.GetPayrollRun(ctx, db.GetPayrollRunParams{CompanyID: companyID, ID: entityID}); err == nil {
+			suffix := ""
+			if entityType == ApprovalEntityPayrollPayment {
+				suffix = " · payment"
+			}
+			return publicID(run.PublicID), fmt.Sprintf("%s — %s · %s to %s%s",
+				run.RunNumber, run.PayGroupName,
+				run.PeriodStart.Format("2006-01-02"), run.PeriodEnd.Format("2006-01-02"), suffix)
+		}
+	case ApprovalEntityFleetFuelLog:
+		if row, err := h.q.GetFuelLogByID(ctx, db.GetFuelLogByIDParams{CompanyID: companyID, ID: entityID}); err == nil {
+			reg := ""
+			if vehicle, verr := h.q.GetVehicleByID(ctx, db.GetVehicleByIDParams{CompanyID: companyID, ID: row.VehicleID}); verr == nil {
+				reg = vehicle.RegistrationNumber
+			}
+			return publicID(row.PublicID), fmt.Sprintf("%s — fuel · %s · MWK %s", row.LogNumber, reg, row.TotalCost)
+		}
+	case ApprovalEntityFleetMaintenanceLog:
+		if row, err := h.q.GetMaintenanceLogByID(ctx, db.GetMaintenanceLogByIDParams{CompanyID: companyID, ID: entityID}); err == nil {
+			reg := ""
+			if vehicle, verr := h.q.GetVehicleByID(ctx, db.GetVehicleByIDParams{CompanyID: companyID, ID: row.VehicleID}); verr == nil {
+				reg = vehicle.RegistrationNumber
+			}
+			return publicID(row.PublicID), fmt.Sprintf("%s — %s · %s · MWK %s", row.LogNumber, row.MaintenanceType, reg, row.Cost)
 		}
 	}
 	return "", entityType
@@ -1256,6 +1520,23 @@ func (h *ProjectsHandler) approvalEntityLines(ctx context.Context, companyID uin
 			out = append(out, approvalEntityLine{
 				Description: l.Description, Quantity: l.Quantity,
 				UnitCode: unitCode, EstimatedRate: &l.UnitPrice, LineTotal: l.LineTotal,
+			})
+		}
+	case ApprovalEntityPayrollRun, ApprovalEntityPayrollPayment:
+		items, err := h.q.ListPayrollRunItems(ctx, db.ListPayrollRunItemsParams{
+			CompanyID: companyID, RunID: entityID,
+		})
+		if err != nil {
+			return out
+		}
+		for _, it := range items {
+			gross := it.GrossPay
+			out = append(out, approvalEntityLine{
+				Description:   it.EmployeeName,
+				Quantity:      "1",
+				UnitCode:      "employee",
+				EstimatedRate: &gross,
+				LineTotal:     it.NetPay,
 			})
 		}
 	}
@@ -1676,6 +1957,16 @@ func (h *ProjectsHandler) GetApprovalRequest(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if request.ProjectID.Valid && !h.callerHas(ctx, rbac.ProjectsViewAll) && !h.canSeeProject(ctx, w, scope, uint64(request.ProjectID.Int64)) {
+			return
+		}
+	} else if request.EntityType == ApprovalEntityPayrollRun {
+		if !h.callerHas(ctx, rbac.HRPayrollView) && !h.callerHas(ctx, rbac.HRPayrollApprove) {
+			httpx.WriteForbidden(w, rbac.HRPayrollView)
+			return
+		}
+	} else if request.EntityType == ApprovalEntityPayrollPayment {
+		if !h.callerHas(ctx, rbac.HRPayrollView) && !h.callerHas(ctx, rbac.HRPayrollPay) {
+			httpx.WriteForbidden(w, rbac.HRPayrollView)
 			return
 		}
 	} else if !h.callerHas(ctx, rbac.ProcurementView) {

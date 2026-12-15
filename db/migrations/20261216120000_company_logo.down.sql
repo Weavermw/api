@@ -1,0 +1,1 @@
+ALTER TABLE companies MODIFY logo_url VARCHAR(500) NULL;

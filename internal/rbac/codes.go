@@ -124,6 +124,7 @@ const (
 	SitesView             = "sites.view"
 	SiteRequestsCreate    = "sites.requests.create"
 	SiteReportsCreate     = "sites.reports.create"
+	SitesReportsView      = "sites.reports.view"
 	SiteMilestonesManage  = "sites.milestones.manage"
 	SiteRequestsApprove   = "sites.requests.approve"
 	SitesStaffManage      = "sites.staff.manage"
@@ -181,4 +182,7 @@ const (
 	TendersView    = "tenders.view"
 	TendersManage  = "tenders.manage"
 	TendersApprove = "tenders.approve"
+
+	FleetView   = "fleet.view"
+	FleetManage = "fleet.manage"
 )

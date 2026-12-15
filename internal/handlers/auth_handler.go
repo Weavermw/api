@@ -630,6 +630,10 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 
 	h.auditOf(r, Scope{UserID: user.ID}, "auth.password_reset_requested", "user", publicID(user.PublicID), nil)
 
+	// Mail the reset link. Password reset is global (not company-scoped), so no
+	// company name is attached to the email.
+	go sendPasswordResetEmail(context.Background(), h.mailer, user.Email, user.FirstName, "", raw)
+
 	body := map[string]interface{}{"message": "if that address exists, a reset link has been sent"}
 	// No mail service exists yet in Phase 1. Out of an abundance of caution the
 	// token is only ever returned when the operator explicitly asks for it.

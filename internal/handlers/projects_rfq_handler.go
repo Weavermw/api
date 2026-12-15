@@ -1697,6 +1697,9 @@ func (h *ProjectsHandler) ComparisonRfq(w http.ResponseWriter, r *http.Request) 
 	}
 	for _, l := range lineRows {
 		cells := cellsByLine[l.ID]
+		if cells == nil {
+			cells = []comparisonCell{}
+		}
 		for i := range cells {
 			for j := i + 1; j < len(cells); j++ {
 				if decVal(cells[j].UnitPrice).LessThan(decVal(cells[i].UnitPrice)) {
@@ -1898,11 +1901,8 @@ func (h *ProjectsHandler) AwardRfq(w http.ResponseWriter, r *http.Request) {
 			}
 			grand.add(money)
 		}
-		for _, l := range rfqLines {
-			if !covered[l.ID] {
-				return errf("enquiry line %d (%s) was not awarded", l.LineNo, l.Description)
-			}
-		}
+		// Partial award is allowed: lines nobody picked stay unprocured on this
+		// enquiry and the requisition can source them through another RFQ.
 
 		// Policy: how many answers were required, and whether a beaten price
 		// needs a written reason (doc 7.7).
@@ -2171,22 +2171,24 @@ func renderRfqPDF(company db.Company, rfq db.GetRfqDetailRow,
 	})
 	pdf.AddPage()
 
-	// Letterhead: the company on the left, the document identity on the right.
+	// Letterhead: logo above the company name on the left, the document
+	// identity on the right, both starting at the same baseline.
+	nameY := poLetterheadLogo(pdf, company.LogoUrl.String)
 	pdf.SetFont("Helvetica", "B", 15)
-	pdf.SetXY(15, poPageTop)
+	pdf.SetXY(15, nameY)
 	pdf.CellFormat(110, 7, company.Name, "", 0, "L", false, 0, "")
 	pdf.SetFont("Helvetica", "B", 13)
-	pdf.SetXY(125, poPageTop)
+	pdf.SetXY(125, nameY)
 	pdf.SetTextColor(poAccent[0], poAccent[1], poAccent[2])
 	pdf.CellFormat(70, 7, "REQUEST FOR QUOTATION", "", 1, "R", false, 0, "")
 	pdf.SetTextColor(poMuted[0], poMuted[1], poMuted[2])
 	pdf.SetFont("Helvetica", "", 8.5)
-	pdf.SetXY(15, poPageTop+8)
+	pdf.SetXY(15, nameY+8)
 	pdf.CellFormat(110, 4.5, poIdentityLine(company), "", 1, "L", false, 0, "")
-	pdf.SetXY(125, poPageTop+8)
+	pdf.SetXY(125, nameY+8)
 	pdf.CellFormat(70, 4.5, rfq.RfqNumber, "", 1, "R", false, 0, "")
 
-	pdf.SetY(poPageTop + 17)
+	pdf.SetY(nameY + 17)
 	pdf.Line(15, pdf.GetY(), 195, pdf.GetY())
 
 	// Two panels: where it is delivered, and the terms of the enquiry.

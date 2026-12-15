@@ -607,12 +607,14 @@ type Company struct {
 	CountryCode            string         `json:"country_code"`
 	Currency               string         `json:"currency"`
 	Timezone               string         `json:"timezone"`
-	LogoUrl                sql.NullString `json:"logo_url"`
 	Status                 string         `json:"status"`
 	CreatedByUserID        sql.NullInt64  `json:"created_by_user_id"`
 	CreatedAt              time.Time      `json:"created_at"`
 	UpdatedAt              time.Time      `json:"updated_at"`
 	DeletedAt              sql.NullTime   `json:"deleted_at"`
+	MaxUsersOverride       sql.NullInt32  `json:"max_users_override"`
+	MaxProjectsOverride    sql.NullInt32  `json:"max_projects_override"`
+	LogoUrl                sql.NullString `json:"logo_url"`
 }
 
 type CompanyMember struct {
@@ -868,6 +870,13 @@ type Employee struct {
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
 	DeletedAt         sql.NullTime   `json:"deleted_at"`
+	PaymentMethod     sql.NullString `json:"payment_method"`
+	MobileOperator    sql.NullString `json:"mobile_operator"`
+	MobileAccountName sql.NullString `json:"mobile_account_name"`
+	MobilePhone       sql.NullString `json:"mobile_phone"`
+	BankName          sql.NullString `json:"bank_name"`
+	BankAccountName   sql.NullString `json:"bank_account_name"`
+	BankAccountNumber sql.NullString `json:"bank_account_number"`
 }
 
 type EmployeeAssignment struct {
@@ -1638,38 +1647,47 @@ type PayrollItemLine struct {
 }
 
 type PayrollRun struct {
-	ID                 uint64          `json:"id"`
-	PublicID           []byte          `json:"public_id"`
-	CompanyID          uint64          `json:"company_id"`
-	RunNumber          string          `json:"run_number"`
-	PayGroupID         uint64          `json:"pay_group_id"`
-	RunType            string          `json:"run_type"`
-	PeriodStart        time.Time       `json:"period_start"`
-	PeriodEnd          time.Time       `json:"period_end"`
-	PayDate            time.Time       `json:"pay_date"`
-	TaxMonth           string          `json:"tax_month"`
-	Status             string          `json:"status"`
-	TaxTableID         sql.NullInt64   `json:"tax_table_id"`
-	EmployeeCount      uint32          `json:"employee_count"`
-	TotalGross         string          `json:"total_gross"`
-	TotalTaxable       string          `json:"total_taxable"`
-	TotalPensionable   string          `json:"total_pensionable"`
-	TotalDeductions    string          `json:"total_deductions"`
-	TotalNet           string          `json:"total_net"`
-	TotalPaye          string          `json:"total_paye"`
-	TotalPension       string          `json:"total_pension"`
-	TotalEmployerCost  string          `json:"total_employer_cost"`
-	CalculatedAt       sql.NullTime    `json:"calculated_at"`
-	CalculatedByUserID sql.NullInt64   `json:"calculated_by_user_id"`
-	ApprovedAt         sql.NullTime    `json:"approved_at"`
-	ApprovedByUserID   sql.NullInt64   `json:"approved_by_user_id"`
-	PaidAt             sql.NullTime    `json:"paid_at"`
-	LockedAt           sql.NullTime    `json:"locked_at"`
-	CancelledAt        sql.NullTime    `json:"cancelled_at"`
-	Notes              sql.NullString  `json:"notes"`
-	CreatedAt          time.Time       `json:"created_at"`
-	UpdatedAt          time.Time       `json:"updated_at"`
-	Warnings           json.RawMessage `json:"warnings"`
+	ID                   uint64          `json:"id"`
+	PublicID             []byte          `json:"public_id"`
+	CompanyID            uint64          `json:"company_id"`
+	RunNumber            string          `json:"run_number"`
+	PayGroupID           uint64          `json:"pay_group_id"`
+	RunType              string          `json:"run_type"`
+	PeriodStart          time.Time       `json:"period_start"`
+	PeriodEnd            time.Time       `json:"period_end"`
+	PayDate              time.Time       `json:"pay_date"`
+	TaxMonth             string          `json:"tax_month"`
+	Status               string          `json:"status"`
+	TaxTableID           sql.NullInt64   `json:"tax_table_id"`
+	EmployeeCount        uint32          `json:"employee_count"`
+	TotalGross           string          `json:"total_gross"`
+	TotalTaxable         string          `json:"total_taxable"`
+	TotalPensionable     string          `json:"total_pensionable"`
+	TotalDeductions      string          `json:"total_deductions"`
+	TotalNet             string          `json:"total_net"`
+	TotalPaye            string          `json:"total_paye"`
+	TotalPension         string          `json:"total_pension"`
+	TotalEmployerCost    string          `json:"total_employer_cost"`
+	CalculatedAt         sql.NullTime    `json:"calculated_at"`
+	CalculatedByUserID   sql.NullInt64   `json:"calculated_by_user_id"`
+	ApprovedAt           sql.NullTime    `json:"approved_at"`
+	ApprovedByUserID     sql.NullInt64   `json:"approved_by_user_id"`
+	PaidAt               sql.NullTime    `json:"paid_at"`
+	LockedAt             sql.NullTime    `json:"locked_at"`
+	CancelledAt          sql.NullTime    `json:"cancelled_at"`
+	Notes                sql.NullString  `json:"notes"`
+	CreatedAt            time.Time       `json:"created_at"`
+	UpdatedAt            time.Time       `json:"updated_at"`
+	Warnings             json.RawMessage `json:"warnings"`
+	PaymentBankAccountID sql.NullInt64   `json:"payment_bank_account_id"`
+}
+
+type PayrollRunEmployee struct {
+	ID         uint64    `json:"id"`
+	CompanyID  uint64    `json:"company_id"`
+	RunID      uint64    `json:"run_id"`
+	EmployeeID uint64    `json:"employee_id"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 type PayrollRunItem struct {
@@ -1705,6 +1723,13 @@ type PayrollRunItem struct {
 	CalcDetails       json.RawMessage `json:"calc_details"`
 	CreatedAt         time.Time       `json:"created_at"`
 	UpdatedAt         time.Time       `json:"updated_at"`
+	PaymentMethod     sql.NullString  `json:"payment_method"`
+	MobileOperator    sql.NullString  `json:"mobile_operator"`
+	MobileAccountName sql.NullString  `json:"mobile_account_name"`
+	MobilePhone       sql.NullString  `json:"mobile_phone"`
+	BankName          sql.NullString  `json:"bank_name"`
+	BankAccountName   sql.NullString  `json:"bank_account_name"`
+	BankAccountNumber sql.NullString  `json:"bank_account_number"`
 }
 
 type PensionFund struct {
@@ -3025,6 +3050,80 @@ type ValuationLine struct {
 	ThisPeriodQty string         `json:"this_period_qty"`
 	CumulativeQty string         `json:"cumulative_qty"`
 	Amount        string         `json:"amount"`
+}
+
+type Vehicle struct {
+	ID                       uint64         `json:"id"`
+	PublicID                 []byte         `json:"public_id"`
+	CompanyID                uint64         `json:"company_id"`
+	RegistrationNumber       string         `json:"registration_number"`
+	Make                     sql.NullString `json:"make"`
+	Model                    sql.NullString `json:"model"`
+	Year                     sql.NullInt16  `json:"year"`
+	Color                    sql.NullString `json:"color"`
+	FuelType                 string         `json:"fuel_type"`
+	TankCapacityLitres       sql.NullString `json:"tank_capacity_litres"`
+	CurrentOdometerKm        string         `json:"current_odometer_km"`
+	AssignedDriverEmployeeID sql.NullInt64  `json:"assigned_driver_employee_id"`
+	Status                   string         `json:"status"`
+	PurchaseDate             sql.NullTime   `json:"purchase_date"`
+	PurchaseCost             sql.NullString `json:"purchase_cost"`
+	Notes                    sql.NullString `json:"notes"`
+	CreatedAt                time.Time      `json:"created_at"`
+	UpdatedAt                time.Time      `json:"updated_at"`
+	DeletedAt                sql.NullTime   `json:"deleted_at"`
+}
+
+type VehicleFuelLog struct {
+	ID                  uint64         `json:"id"`
+	PublicID            []byte         `json:"public_id"`
+	CompanyID           uint64         `json:"company_id"`
+	VehicleID           uint64         `json:"vehicle_id"`
+	LogNumber           string         `json:"log_number"`
+	LogDate             time.Time      `json:"log_date"`
+	OdometerKm          string         `json:"odometer_km"`
+	Litres              string         `json:"litres"`
+	PricePerLitre       string         `json:"price_per_litre"`
+	TotalCost           string         `json:"total_cost"`
+	DistanceSinceLastKm sql.NullString `json:"distance_since_last_km"`
+	LitresPer100km      sql.NullString `json:"litres_per_100km"`
+	StationName         sql.NullString `json:"station_name"`
+	ReceiptRef          sql.NullString `json:"receipt_ref"`
+	Notes               sql.NullString `json:"notes"`
+	Status              string         `json:"status"`
+	ApprovalRequestID   sql.NullInt64  `json:"approval_request_id"`
+	Resolution          sql.NullString `json:"resolution"`
+	RecordedByUserID    uint64         `json:"recorded_by_user_id"`
+	ResolvedByUserID    sql.NullInt64  `json:"resolved_by_user_id"`
+	SubmittedAt         sql.NullTime   `json:"submitted_at"`
+	ResolvedAt          sql.NullTime   `json:"resolved_at"`
+	CreatedAt           time.Time      `json:"created_at"`
+	UpdatedAt           time.Time      `json:"updated_at"`
+}
+
+type VehicleMaintenanceLog struct {
+	ID                uint64         `json:"id"`
+	PublicID          []byte         `json:"public_id"`
+	CompanyID         uint64         `json:"company_id"`
+	VehicleID         uint64         `json:"vehicle_id"`
+	LogNumber         string         `json:"log_number"`
+	LogDate           time.Time      `json:"log_date"`
+	MaintenanceType   string         `json:"maintenance_type"`
+	Description       string         `json:"description"`
+	Cost              string         `json:"cost"`
+	GarageName        sql.NullString `json:"garage_name"`
+	InvoiceRef        sql.NullString `json:"invoice_ref"`
+	OdometerKm        sql.NullString `json:"odometer_km"`
+	Notes             sql.NullString `json:"notes"`
+	Status            string         `json:"status"`
+	ApprovalRequestID sql.NullInt64  `json:"approval_request_id"`
+	Resolution        sql.NullString `json:"resolution"`
+	RecordedByUserID  uint64         `json:"recorded_by_user_id"`
+	ResolvedByUserID  sql.NullInt64  `json:"resolved_by_user_id"`
+	SubmittedAt       sql.NullTime   `json:"submitted_at"`
+	ResolvedAt        sql.NullTime   `json:"resolved_at"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
 }
 
 type WhtDeduction struct {

@@ -202,10 +202,10 @@ func (h *ProjectsHandler) siteProject(w http.ResponseWriter, r *http.Request, pe
 		httpx.WriteForbidden(w, permission)
 		return Scope{}, db.GetProjectByPublicIDRow{}, false
 	}
-	if !h.callerHas(ctx, rbac.ProjectsView) && !h.callerHas(ctx, rbac.ProjectsViewAll) {
-		httpx.WriteForbidden(w, rbac.ProjectsView)
-		return Scope{}, db.GetProjectByPublicIDRow{}, false
-	}
+	// No projects.view requirement here: site staff (clerk, engineer,
+	// storekeeper) reach these endpoints with site permissions alone.
+	// loadProject -> canSeeProject still confines them to projects they are a
+	// member of, are site-assigned to, or can view company-wide.
 	idBytes, ok := parsePublicID(w, r.PathValue("public_id"))
 	if !ok {
 		return Scope{}, db.GetProjectByPublicIDRow{}, false
@@ -220,6 +220,51 @@ func sitePublicID(w http.ResponseWriter, raw string) ([]byte, bool) {
 		return nil, false
 	}
 	return parsePublicID(w, raw)
+}
+
+// siteScope resolves how site-level scoping applies to the caller. It returns
+// the user ID to pass as the queries' scope_user_id (0 = unrestricted) plus
+// every site ID the caller is assigned to company-wide (nil when
+// unrestricted). Scoping only bites for users who hold site-staff
+// assignments and lack the company-wide site permissions - and it applies in
+// every project, so an assignment in one project never leaks visibility into
+// another.
+func (h *ProjectsHandler) siteScope(ctx context.Context, w http.ResponseWriter, scope Scope, project db.GetProjectByPublicIDRow) (uint64, []uint64, bool) {
+	_ = project
+	if h.callerHas(ctx, rbac.ProjectsViewAll) || h.callerHas(ctx, rbac.SitesStaffManage) {
+		return 0, nil, true
+	}
+	ids, err := h.q.ListCallerAllAssignedSiteIDs(ctx, db.ListCallerAllAssignedSiteIDsParams{
+		CompanyID: scope.CompanyID, UserID: scope.UserID,
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "resolve site scope: query failed", "error", err)
+		httpx.WriteInternalError(w)
+		return 0, nil, false
+	}
+	if len(ids) == 0 {
+		return 0, nil, true
+	}
+	return scope.UserID, ids, true
+}
+
+// requireSiteScope writes 403 and returns false when the caller is scoped to
+// assigned sites and siteID is not one of them.
+func (h *ProjectsHandler) requireSiteScope(ctx context.Context, w http.ResponseWriter, scope Scope, project db.GetProjectByPublicIDRow, siteID uint64) bool {
+	uid, ids, ok := h.siteScope(ctx, w, scope, project)
+	if !ok {
+		return false
+	}
+	if uid == 0 {
+		return true
+	}
+	for _, id := range ids {
+		if id == siteID {
+			return true
+		}
+	}
+	httpx.WriteForbidden(w, rbac.SitesView)
+	return false
 }
 
 // siteFilterID resolves the optional ?site=<site_public_id> query param to an
@@ -276,8 +321,12 @@ func (h *ProjectsHandler) ListSiteRequests(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	scopeUID, _, ok := h.siteScope(r.Context(), w, scope, project)
+	if !ok {
+		return
+	}
 	rows, err := h.q.ListSiteRequests(r.Context(), db.ListSiteRequestsParams{
-		CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: siteID, Limit: int32(page.Limit), Offset: int32(page.Offset),
+		CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: siteID, ScopeUserID: scopeUID, ScopeProjectID: project.ID, Limit: int32(page.Limit), Offset: int32(page.Offset),
 	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "list site requests: query failed", "error", err)
@@ -285,7 +334,7 @@ func (h *ProjectsHandler) ListSiteRequests(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	total, err := h.q.CountSiteRequests(r.Context(), db.CountSiteRequestsParams{
-		CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: siteID,
+		CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: siteID, ScopeUserID: scopeUID, ScopeProjectID: project.ID,
 	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "count site requests: query failed", "error", err)
@@ -398,7 +447,7 @@ func (h *ProjectsHandler) CreateSiteRequest(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	site, ok := h.projectSite(ctx, w, scope, project, body.SitePublicID)
-	if !ok {
+	if !ok || !h.requireSiteScope(ctx, w, scope, project, site.ID) {
 		return
 	}
 	public, publicString := db.NewPublicID()
@@ -466,8 +515,12 @@ func (h *ProjectsHandler) ListSiteReports(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	scopeUID, _, ok := h.siteScope(r.Context(), w, scope, project)
+	if !ok {
+		return
+	}
 	rows, err := h.q.ListSiteReports(r.Context(), db.ListSiteReportsParams{
-		CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: siteID, Limit: int32(page.Limit), Offset: int32(page.Offset),
+		CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: siteID, ScopeUserID: scopeUID, ScopeProjectID: project.ID, Limit: int32(page.Limit), Offset: int32(page.Offset),
 	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "list site reports: query failed", "error", err)
@@ -475,7 +528,7 @@ func (h *ProjectsHandler) ListSiteReports(w http.ResponseWriter, r *http.Request
 		return
 	}
 	total, err := h.q.CountSiteReports(r.Context(), db.CountSiteReportsParams{
-		CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: siteID,
+		CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: siteID, ScopeUserID: scopeUID, ScopeProjectID: project.ID,
 	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "count site reports: query failed", "error", err)
@@ -486,6 +539,142 @@ func (h *ProjectsHandler) ListSiteReports(w http.ResponseWriter, r *http.Request
 	for _, row := range rows {
 		view := siteReportToView(row, publicID(project.PublicID))
 		out = append(out, view)
+	}
+	httpx.WriteList(w, http.StatusOK, map[string]any{"reports": out},
+		httpx.NewPagination(page.Limit, page.Offset, total))
+}
+
+// companySiteReportView is one row of GET /v1/site-reports: the report plus the
+// site and project it belongs to, for the company-wide Reports module.
+type companySiteReportView struct {
+	PublicID        string `json:"public_id"`
+	ReportNumber    string `json:"report_number"`
+	PeriodType      string `json:"period_type"`
+	PeriodStart     string `json:"period_start"`
+	PeriodEnd       string `json:"period_end"`
+	Status          string `json:"status"`
+	Weather         any    `json:"weather"`
+	WorkforceCount  uint32 `json:"workforce_count"`
+	WorkCompleted   string `json:"work_completed"`
+	IssuesAndDelays any    `json:"issues_and_delays"`
+	SafetyIncidents uint32 `json:"safety_incidents"`
+	NextPeriodPlan  any    `json:"next_period_plan"`
+	ProgressPercent any    `json:"progress_percent"`
+	Resolution      any    `json:"resolution"`
+	AuthorName      string `json:"author_name"`
+	SubmittedAt     any    `json:"submitted_at"`
+	CreatedAt       string `json:"created_at"`
+	SitePublicID    string `json:"site_public_id"`
+	SiteName        string `json:"site_name"`
+	ProjectPublicID string `json:"project_public_id"`
+	ProjectName     string `json:"project_name"`
+}
+
+// ListCompanySiteReports GET /v1/site-reports lists site reports across every
+// project for the Reports module, scoped to the caller's site assignments the
+// same way GET /v1/sites is. Optional filters: site (public id), status,
+// period_type.
+func (h *ProjectsHandler) ListCompanySiteReports(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	if !h.callerHas(ctx, rbac.SitesReportsView) {
+		httpx.WriteForbidden(w, rbac.SitesReportsView)
+		return
+	}
+	page, err := httpx.ParsePagination(r)
+	if err != nil {
+		httpx.WriteBadRequest(w, "limit and offset must be positive numbers")
+		return
+	}
+
+	var siteFilterID uint64
+	if raw := strings.TrimSpace(r.URL.Query().Get("site")); raw != "" {
+		siteBytes, ok := parsePublicID(w, raw)
+		if !ok {
+			return
+		}
+		site, err := h.q.GetProjectSiteByPublicID(ctx, db.GetProjectSiteByPublicIDParams{
+			CompanyID: scope.CompanyID, PublicID: siteBytes,
+		})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				httpx.WriteNotFound(w, "site")
+				return
+			}
+			slog.ErrorContext(ctx, "list company site reports: site lookup failed", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		}
+		siteFilterID = site.ID
+	}
+
+	var scopeUID uint64
+	if !h.callerHas(ctx, rbac.ProjectsViewAll) && !h.callerHas(ctx, rbac.SitesStaffManage) {
+		ids, err := h.q.ListCallerAllAssignedSiteIDs(ctx, db.ListCallerAllAssignedSiteIDsParams{
+			CompanyID: scope.CompanyID, UserID: scope.UserID,
+		})
+		if err != nil {
+			slog.ErrorContext(ctx, "list company site reports: scope query failed", "error", err)
+			httpx.WriteInternalError(w)
+			return
+		}
+		if len(ids) > 0 {
+			scopeUID = scope.UserID
+		}
+	}
+
+	params := db.ListCompanySiteReportsParams{
+		CompanyID:   scope.CompanyID,
+		SiteID:      siteFilterID,
+		Status:      strings.TrimSpace(r.URL.Query().Get("status")),
+		PeriodType:  strings.TrimSpace(r.URL.Query().Get("period_type")),
+		ScopeUserID: scopeUID,
+		Limit:       int32(page.Limit),
+		Offset:      int32(page.Offset),
+	}
+	rows, err := h.q.ListCompanySiteReports(ctx, params)
+	if err != nil {
+		slog.ErrorContext(ctx, "list company site reports: query failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	total, err := h.q.CountCompanySiteReports(ctx, db.CountCompanySiteReportsParams{
+		CompanyID: params.CompanyID, SiteID: params.SiteID,
+		Status: params.Status, PeriodType: params.PeriodType, ScopeUserID: params.ScopeUserID,
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "count company site reports: query failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	out := make([]companySiteReportView, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, companySiteReportView{
+			PublicID:        publicID(row.PublicID),
+			ReportNumber:    row.ReportNumber,
+			PeriodType:      row.PeriodType,
+			PeriodStart:     dateOnly(row.PeriodStart),
+			PeriodEnd:       dateOnly(row.PeriodEnd),
+			Status:          row.Status,
+			Weather:         nullStr(row.Weather),
+			WorkforceCount:  row.WorkforceCount,
+			WorkCompleted:   row.WorkCompleted,
+			IssuesAndDelays: nullStr(row.IssuesAndDelays),
+			SafetyIncidents: row.SafetyIncidents,
+			NextPeriodPlan:  nullStr(row.NextPeriodPlan),
+			ProgressPercent: nullStr(row.ProgressPercent),
+			Resolution:      nullStr(row.Resolution),
+			AuthorName:      row.AuthorName,
+			SubmittedAt:     nullTimeRFC3339(row.SubmittedAt),
+			CreatedAt:       timeRFC3339(row.CreatedAt),
+			SitePublicID:    row.SitePublicID,
+			SiteName:        row.SiteName,
+			ProjectPublicID: row.ProjectPublicID,
+			ProjectName:     row.ProjectName,
+		})
 	}
 	httpx.WriteList(w, http.StatusOK, map[string]any{"reports": out},
 		httpx.NewPagination(page.Limit, page.Offset, total))
@@ -563,13 +752,14 @@ func (h *ProjectsHandler) CreateSiteReport(w http.ResponseWriter, r *http.Reques
 		progress = sql.NullString{String: raw, Valid: true}
 	}
 	site, ok := h.projectSite(ctx, w, scope, project, body.SitePublicID)
-	if !ok {
+	if !ok || !h.requireSiteScope(ctx, w, scope, project, site.ID) {
 		return
 	}
 	public, publicString := db.NewPublicID()
 	reportNumber := fmt.Sprintf("SRPT-%s-%s", tenantNow().Format("2006"), strings.ToUpper(publicString[:8]))
-	var status string
-	var approval db.ApprovalRequest
+	// Reports are submitted directly - no approval step. Filing the report is
+	// the send action, so it lands as 'submitted' straight away.
+	const status = "submitted"
 	err := db.Transact(ctx, h.sqlDB, func(q *db.Queries) error {
 		result, err := q.CreateSiteReport(ctx, db.CreateSiteReportParams{
 			PublicID: public, CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: site.ID,
@@ -586,22 +776,12 @@ func (h *ProjectsHandler) CreateSiteReport(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return err
 		}
-		approval, err = h.submitApproval(ctx, q, scope.CompanyID, scope.UserID,
-			ApprovalEntitySiteReport, uint64(id),
-			sql.NullInt64{Int64: int64(project.ID), Valid: true}, "0")
-		if err != nil {
-			return err
-		}
-		status = approval.Status
 		return q.SetSiteReportApproval(ctx, db.SetSiteReportApprovalParams{
-			Status: status, ApprovalRequestID: sql.NullInt64{Int64: int64(approval.ID), Valid: true},
+			Status: status, ApprovalRequestID: sql.NullInt64{},
 			CompanyID: scope.CompanyID, ID: uint64(id),
 		})
 	})
 	if err != nil {
-		if writeApprovalRuleError(w, err) {
-			return
-		}
 		if isDuplicateKey(err) {
 			httpx.WriteError(w, http.StatusConflict, "a report already exists for this site and reporting period")
 			return
@@ -614,7 +794,6 @@ func (h *ProjectsHandler) CreateSiteReport(w http.ResponseWriter, r *http.Reques
 		map[string]interface{}{"project_id": publicID(project.PublicID), "period_type": body.PeriodType, "status": status})
 	httpx.WriteSuccess(w, http.StatusCreated, map[string]any{
 		"public_id": publicID(public), "report_number": reportNumber, "status": status,
-		"approval_public_id": publicID(approval.PublicID),
 	})
 }
 
@@ -633,10 +812,14 @@ func (h *ProjectsHandler) ListSiteMilestones(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
+	scopeUID, _, ok := h.siteScope(r.Context(), w, scope, project)
+	if !ok {
+		return
+	}
 	rows, err := h.q.ListSiteMilestones(r.Context(), db.ListSiteMilestonesParams{
 		CompanyID: scope.CompanyID, ProjectID: project.ID,
-		SiteID: sql.NullInt64{Int64: int64(siteID), Valid: true},
-		Limit:  int32(page.Limit), Offset: int32(page.Offset),
+		SiteID: sql.NullInt64{Int64: int64(siteID), Valid: true}, ScopeUserID: scopeUID, ScopeProjectID: project.ID,
+		Limit: int32(page.Limit), Offset: int32(page.Offset),
 	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "list site milestones: query failed", "error", err)
@@ -645,7 +828,7 @@ func (h *ProjectsHandler) ListSiteMilestones(w http.ResponseWriter, r *http.Requ
 	}
 	total, err := h.q.CountSiteMilestones(r.Context(), db.CountSiteMilestonesParams{
 		CompanyID: scope.CompanyID, ProjectID: project.ID,
-		SiteID: sql.NullInt64{Int64: int64(siteID), Valid: true},
+		SiteID: sql.NullInt64{Int64: int64(siteID), Valid: true}, ScopeUserID: scopeUID, ScopeProjectID: project.ID,
 	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "count site milestones: query failed", "error", err)
@@ -701,7 +884,7 @@ func (h *ProjectsHandler) CreateSiteMilestone(w http.ResponseWriter, r *http.Req
 	var siteID sql.NullInt64
 	if strings.TrimSpace(body.SitePublicID) != "" {
 		site, ok := h.projectSite(ctx, w, scope, project, body.SitePublicID)
-		if !ok {
+		if !ok || !h.requireSiteScope(ctx, w, scope, project, site.ID) {
 			return
 		}
 		siteID = sql.NullInt64{Int64: int64(site.ID), Valid: true}
@@ -766,6 +949,9 @@ func (h *ProjectsHandler) UpdateSiteMilestoneProgress(w http.ResponseWriter, r *
 	}
 	if milestone.ProjectID != project.ID {
 		httpx.WriteNotFound(w, "milestone")
+		return
+	}
+	if milestone.SiteID.Valid && !h.requireSiteScope(ctx, w, scope, project, uint64(milestone.SiteID.Int64)) {
 		return
 	}
 	var body updateSiteMilestoneBody
@@ -876,6 +1062,7 @@ var siteStaffRoles = map[string]bool{
 	"site_supervisor": true,
 	"site_clerk":      true,
 	"site_engineer":   true,
+	"storekeeper":     true,
 }
 
 func (h *ProjectsHandler) ListSiteStaff(w http.ResponseWriter, r *http.Request) {
@@ -884,7 +1071,7 @@ func (h *ProjectsHandler) ListSiteStaff(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	rows, err := h.q.ListSiteStaff(r.Context(), db.ListSiteStaffParams{
-		CompanyID: scope.CompanyID, ProjectID: project.ID,
+		CompanyID: scope.CompanyID, ScopeProjectID: project.ID,
 	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "list site staff: query failed", "error", err)
@@ -919,7 +1106,7 @@ func (h *ProjectsHandler) CreateSiteStaff(w http.ResponseWriter, r *http.Request
 	}
 	body.Role = strings.TrimSpace(body.Role)
 	if !siteStaffRoles[body.Role] {
-		httpx.WriteBadRequest(w, "role must be site_supervisor, site_clerk or site_engineer")
+		httpx.WriteBadRequest(w, "role must be site_supervisor, site_clerk, site_engineer or storekeeper")
 		return
 	}
 	site, ok := h.projectSite(ctx, w, scope, project, body.SitePublicID)
@@ -973,10 +1160,6 @@ func (h *ProjectsHandler) DeleteSiteStaff(w http.ResponseWriter, r *http.Request
 	}
 	if !h.callerHas(ctx, rbac.SitesStaffManage) {
 		httpx.WriteForbidden(w, rbac.SitesStaffManage)
-		return
-	}
-	if !h.callerHas(ctx, rbac.ProjectsView) && !h.callerHas(ctx, rbac.ProjectsViewAll) {
-		httpx.WriteForbidden(w, rbac.ProjectsView)
 		return
 	}
 	idBytes, ok := parsePublicID(w, r.PathValue("public_id"))
@@ -1055,8 +1238,11 @@ func (h *ProjectsHandler) SiteRecordDocuments(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	if !h.callerHas(ctx, rbac.SitesView) || !h.callerHas(ctx, rbac.DocumentsView) {
-		httpx.WriteForbidden(w, rbac.DocumentsView)
+	// Site staff attach files to their records with documents.create/download,
+	// not the full documents workspace, so sites.view alone is enough here -
+	// the confidentiality filter below still decides which documents show.
+	if !h.callerHas(ctx, rbac.SitesView) {
+		httpx.WriteForbidden(w, rbac.SitesView)
 		return
 	}
 	public, ok := parsePublicID(w, r.PathValue("record_public_id"))
@@ -1087,17 +1273,28 @@ func (h *ProjectsHandler) SiteRecordDocuments(w http.ResponseWriter, r *http.Req
 		return
 	}
 	type linkedDocument struct {
-		PublicID       string `json:"public_id"`
-		Title          string `json:"title"`
-		DocumentNumber string `json:"document_number"`
-		Status         string `json:"status"`
+		PublicID       string  `json:"public_id"`
+		Title          string  `json:"title"`
+		DocumentNumber string  `json:"document_number"`
+		Status         string  `json:"status"`
+		FileName       *string `json:"file_name"`
+		DownloadURL    *string `json:"download_url"`
 	}
 	out := make([]linkedDocument, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, linkedDocument{
+		item := linkedDocument{
 			PublicID: publicID(row.PublicID), Title: row.Title,
 			DocumentNumber: row.DocumentNumber, Status: row.Status,
-		})
+		}
+		if row.FileName.Valid {
+			name := row.FileName.String
+			item.FileName = &name
+		}
+		if row.CurrentVersionNumber.Valid && row.CurrentVersionNumber.Int32 > 0 {
+			url := downloadPathFor(publicID(row.PublicID), uint32(row.CurrentVersionNumber.Int32))
+			item.DownloadURL = &url
+		}
+		out = append(out, item)
 	}
 	httpx.WriteSuccess(w, http.StatusOK, map[string]any{"documents": out})
 }
@@ -1112,7 +1309,10 @@ func (h *ProjectsHandler) LinkSiteRecordDocument(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	if !h.callerHas(ctx, rbac.SitesView) || !h.callerHas(ctx, rbac.DocumentsUpdate) {
+	// Attaching is part of filing a site record: whoever can upload a document
+	// (documents.create) or manage documents (documents.update) may link one.
+	if !h.callerHas(ctx, rbac.SitesView) ||
+		(!h.callerHas(ctx, rbac.DocumentsUpdate) && !h.callerHas(ctx, rbac.DocumentsCreate)) {
 		httpx.WriteForbidden(w, rbac.DocumentsUpdate)
 		return
 	}
@@ -1171,7 +1371,8 @@ func (h *ProjectsHandler) UnlinkSiteRecordDocument(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	if !h.callerHas(ctx, rbac.SitesView) || !h.callerHas(ctx, rbac.DocumentsUpdate) {
+	if !h.callerHas(ctx, rbac.SitesView) ||
+		(!h.callerHas(ctx, rbac.DocumentsUpdate) && !h.callerHas(ctx, rbac.DocumentsCreate)) {
 		httpx.WriteForbidden(w, rbac.DocumentsUpdate)
 		return
 	}
@@ -1229,6 +1430,9 @@ func (h *ProjectsHandler) loadSiteRequestForLifecycle(w http.ResponseWriter, r *
 	})
 	if err != nil || sr.ProjectID != project.ID {
 		httpx.WriteNotFound(w, "site request")
+		return db.SiteRequest{}, false
+	}
+	if !h.requireSiteScope(r.Context(), w, scope, project, sr.SiteID) {
 		return db.SiteRequest{}, false
 	}
 	return sr, true

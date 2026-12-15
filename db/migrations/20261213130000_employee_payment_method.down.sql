@@ -1,0 +1,19 @@
+ALTER TABLE payroll_run_items
+  DROP COLUMN payment_method,
+  DROP COLUMN mobile_operator,
+  DROP COLUMN mobile_account_name,
+  DROP COLUMN mobile_phone,
+  DROP COLUMN bank_name,
+  DROP COLUMN bank_account_name,
+  DROP COLUMN bank_account_number;
+
+ALTER TABLE employees
+  DROP CHECK chk_emp_payment_method,
+  DROP CHECK chk_emp_mobile_operator,
+  DROP COLUMN payment_method,
+  DROP COLUMN mobile_operator,
+  DROP COLUMN mobile_account_name,
+  DROP COLUMN mobile_phone,
+  DROP COLUMN bank_name,
+  DROP COLUMN bank_account_name,
+  DROP COLUMN bank_account_number;

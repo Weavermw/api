@@ -460,7 +460,7 @@ func (q *Queries) FailSubscriptionPayment(ctx context.Context, id uint64) error 
 
 const getCompanyByID = `-- name: GetCompanyByID :one
 
-SELECT id, public_id, name, legal_name, slug, registration_number, tpin, ncic_registration_number, ncic_category, vat_registered, vat_number, email, phone, website, address_line, city, district, region, country_code, currency, timezone, logo_url, status, created_by_user_id, created_at, updated_at, deleted_at FROM companies WHERE id = ? AND deleted_at IS NULL
+SELECT id, public_id, name, legal_name, slug, registration_number, tpin, ncic_registration_number, ncic_category, vat_registered, vat_number, email, phone, website, address_line, city, district, region, country_code, currency, timezone, status, created_by_user_id, created_at, updated_at, deleted_at, max_users_override, max_projects_override, logo_url FROM companies WHERE id = ? AND deleted_at IS NULL
 `
 
 // Companies, settings, plans and subscriptions.
@@ -489,18 +489,20 @@ func (q *Queries) GetCompanyByID(ctx context.Context, id uint64) (Company, error
 		&i.CountryCode,
 		&i.Currency,
 		&i.Timezone,
-		&i.LogoUrl,
 		&i.Status,
 		&i.CreatedByUserID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.MaxUsersOverride,
+		&i.MaxProjectsOverride,
+		&i.LogoUrl,
 	)
 	return i, err
 }
 
 const getCompanyByPublicID = `-- name: GetCompanyByPublicID :one
-SELECT id, public_id, name, legal_name, slug, registration_number, tpin, ncic_registration_number, ncic_category, vat_registered, vat_number, email, phone, website, address_line, city, district, region, country_code, currency, timezone, logo_url, status, created_by_user_id, created_at, updated_at, deleted_at FROM companies WHERE public_id = ? AND deleted_at IS NULL
+SELECT id, public_id, name, legal_name, slug, registration_number, tpin, ncic_registration_number, ncic_category, vat_registered, vat_number, email, phone, website, address_line, city, district, region, country_code, currency, timezone, status, created_by_user_id, created_at, updated_at, deleted_at, max_users_override, max_projects_override, logo_url FROM companies WHERE public_id = ? AND deleted_at IS NULL
 `
 
 func (q *Queries) GetCompanyByPublicID(ctx context.Context, publicID []byte) (Company, error) {
@@ -528,18 +530,20 @@ func (q *Queries) GetCompanyByPublicID(ctx context.Context, publicID []byte) (Co
 		&i.CountryCode,
 		&i.Currency,
 		&i.Timezone,
-		&i.LogoUrl,
 		&i.Status,
 		&i.CreatedByUserID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.MaxUsersOverride,
+		&i.MaxProjectsOverride,
+		&i.LogoUrl,
 	)
 	return i, err
 }
 
 const getCompanyBySlug = `-- name: GetCompanyBySlug :one
-SELECT id, public_id, name, legal_name, slug, registration_number, tpin, ncic_registration_number, ncic_category, vat_registered, vat_number, email, phone, website, address_line, city, district, region, country_code, currency, timezone, logo_url, status, created_by_user_id, created_at, updated_at, deleted_at FROM companies WHERE slug = ? AND deleted_at IS NULL
+SELECT id, public_id, name, legal_name, slug, registration_number, tpin, ncic_registration_number, ncic_category, vat_registered, vat_number, email, phone, website, address_line, city, district, region, country_code, currency, timezone, status, created_by_user_id, created_at, updated_at, deleted_at, max_users_override, max_projects_override, logo_url FROM companies WHERE slug = ? AND deleted_at IS NULL
 `
 
 func (q *Queries) GetCompanyBySlug(ctx context.Context, slug string) (Company, error) {
@@ -567,12 +571,14 @@ func (q *Queries) GetCompanyBySlug(ctx context.Context, slug string) (Company, e
 		&i.CountryCode,
 		&i.Currency,
 		&i.Timezone,
-		&i.LogoUrl,
 		&i.Status,
 		&i.CreatedByUserID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.MaxUsersOverride,
+		&i.MaxProjectsOverride,
+		&i.LogoUrl,
 	)
 	return i, err
 }
@@ -729,39 +735,44 @@ SELECT s.id, s.public_id, s.company_id, s.plan_id, s.status, s.trial_ends_at, s.
        p.max_users AS plan_max_users, p.max_projects AS plan_max_projects,
        p.max_storage_mb AS plan_max_storage_mb, p.max_file_size_mb AS plan_max_file_size_mb,
        p.features AS plan_features, p.prepaid_discounts AS plan_prepaid_discounts,
-       p.pricing_version AS plan_pricing_version
+       p.pricing_version AS plan_pricing_version,
+       c.max_users_override AS company_max_users_override,
+       c.max_projects_override AS company_max_projects_override
 FROM subscriptions s
 JOIN plans p ON p.id = s.plan_id
+JOIN companies c ON c.id = s.company_id
 WHERE s.company_id = ?
 `
 
 type GetSubscriptionByCompanyRow struct {
-	ID                   uint64          `json:"id"`
-	PublicID             []byte          `json:"public_id"`
-	CompanyID            uint64          `json:"company_id"`
-	PlanID               uint64          `json:"plan_id"`
-	Status               string          `json:"status"`
-	TrialEndsAt          sql.NullTime    `json:"trial_ends_at"`
-	CurrentPeriodStart   sql.NullTime    `json:"current_period_start"`
-	CurrentPeriodEnd     sql.NullTime    `json:"current_period_end"`
-	CancelledAt          sql.NullTime    `json:"cancelled_at"`
-	CreatedAt            time.Time       `json:"created_at"`
-	UpdatedAt            time.Time       `json:"updated_at"`
-	PaidUntil            sql.NullTime    `json:"paid_until"`
-	PaymentTermMonths    sql.NullInt32   `json:"payment_term_months"`
-	CreditMwk            string          `json:"credit_mwk"`
-	PlanPublicID         []byte          `json:"plan_public_id"`
-	PlanCode             string          `json:"plan_code"`
-	PlanName             string          `json:"plan_name"`
-	PlanPriceMwk         string          `json:"plan_price_mwk"`
-	PlanBillingInterval  string          `json:"plan_billing_interval"`
-	PlanMaxUsers         uint32          `json:"plan_max_users"`
-	PlanMaxProjects      uint32          `json:"plan_max_projects"`
-	PlanMaxStorageMb     uint32          `json:"plan_max_storage_mb"`
-	PlanMaxFileSizeMb    uint32          `json:"plan_max_file_size_mb"`
-	PlanFeatures         json.RawMessage `json:"plan_features"`
-	PlanPrepaidDiscounts json.RawMessage `json:"plan_prepaid_discounts"`
-	PlanPricingVersion   uint32          `json:"plan_pricing_version"`
+	ID                         uint64          `json:"id"`
+	PublicID                   []byte          `json:"public_id"`
+	CompanyID                  uint64          `json:"company_id"`
+	PlanID                     uint64          `json:"plan_id"`
+	Status                     string          `json:"status"`
+	TrialEndsAt                sql.NullTime    `json:"trial_ends_at"`
+	CurrentPeriodStart         sql.NullTime    `json:"current_period_start"`
+	CurrentPeriodEnd           sql.NullTime    `json:"current_period_end"`
+	CancelledAt                sql.NullTime    `json:"cancelled_at"`
+	CreatedAt                  time.Time       `json:"created_at"`
+	UpdatedAt                  time.Time       `json:"updated_at"`
+	PaidUntil                  sql.NullTime    `json:"paid_until"`
+	PaymentTermMonths          sql.NullInt32   `json:"payment_term_months"`
+	CreditMwk                  string          `json:"credit_mwk"`
+	PlanPublicID               []byte          `json:"plan_public_id"`
+	PlanCode                   string          `json:"plan_code"`
+	PlanName                   string          `json:"plan_name"`
+	PlanPriceMwk               string          `json:"plan_price_mwk"`
+	PlanBillingInterval        string          `json:"plan_billing_interval"`
+	PlanMaxUsers               uint32          `json:"plan_max_users"`
+	PlanMaxProjects            uint32          `json:"plan_max_projects"`
+	PlanMaxStorageMb           uint32          `json:"plan_max_storage_mb"`
+	PlanMaxFileSizeMb          uint32          `json:"plan_max_file_size_mb"`
+	PlanFeatures               json.RawMessage `json:"plan_features"`
+	PlanPrepaidDiscounts       json.RawMessage `json:"plan_prepaid_discounts"`
+	PlanPricingVersion         uint32          `json:"plan_pricing_version"`
+	CompanyMaxUsersOverride    sql.NullInt32   `json:"company_max_users_override"`
+	CompanyMaxProjectsOverride sql.NullInt32   `json:"company_max_projects_override"`
 }
 
 // The plan limits travel with the subscription so the desktop app can state them
@@ -796,6 +807,8 @@ func (q *Queries) GetSubscriptionByCompany(ctx context.Context, companyID uint64
 		&i.PlanFeatures,
 		&i.PlanPrepaidDiscounts,
 		&i.PlanPricingVersion,
+		&i.CompanyMaxUsersOverride,
+		&i.CompanyMaxProjectsOverride,
 	)
 	return i, err
 }
@@ -1213,7 +1226,9 @@ const listAllSubscriptions = `-- name: ListAllSubscriptions :many
 SELECT s.public_id, s.status, s.paid_until, s.trial_ends_at, s.payment_term_months,
        s.current_period_start, s.current_period_end, s.created_at,
        c.name AS company_name, c.public_id AS company_public_id,
-       p.name AS plan_name, p.code AS plan_code, p.price_mwk
+       c.max_users_override, c.max_projects_override,
+       p.name AS plan_name, p.code AS plan_code, p.price_mwk,
+       p.max_users AS plan_max_users, p.max_projects AS plan_max_projects
 FROM subscriptions s
 JOIN companies c ON c.id = s.company_id
 JOIN plans p ON p.id = s.plan_id
@@ -1227,19 +1242,23 @@ type ListAllSubscriptionsParams struct {
 }
 
 type ListAllSubscriptionsRow struct {
-	PublicID           []byte        `json:"public_id"`
-	Status             string        `json:"status"`
-	PaidUntil          sql.NullTime  `json:"paid_until"`
-	TrialEndsAt        sql.NullTime  `json:"trial_ends_at"`
-	PaymentTermMonths  sql.NullInt32 `json:"payment_term_months"`
-	CurrentPeriodStart sql.NullTime  `json:"current_period_start"`
-	CurrentPeriodEnd   sql.NullTime  `json:"current_period_end"`
-	CreatedAt          time.Time     `json:"created_at"`
-	CompanyName        string        `json:"company_name"`
-	CompanyPublicID    []byte        `json:"company_public_id"`
-	PlanName           string        `json:"plan_name"`
-	PlanCode           string        `json:"plan_code"`
-	PriceMwk           string        `json:"price_mwk"`
+	PublicID            []byte        `json:"public_id"`
+	Status              string        `json:"status"`
+	PaidUntil           sql.NullTime  `json:"paid_until"`
+	TrialEndsAt         sql.NullTime  `json:"trial_ends_at"`
+	PaymentTermMonths   sql.NullInt32 `json:"payment_term_months"`
+	CurrentPeriodStart  sql.NullTime  `json:"current_period_start"`
+	CurrentPeriodEnd    sql.NullTime  `json:"current_period_end"`
+	CreatedAt           time.Time     `json:"created_at"`
+	CompanyName         string        `json:"company_name"`
+	CompanyPublicID     []byte        `json:"company_public_id"`
+	MaxUsersOverride    sql.NullInt32 `json:"max_users_override"`
+	MaxProjectsOverride sql.NullInt32 `json:"max_projects_override"`
+	PlanName            string        `json:"plan_name"`
+	PlanCode            string        `json:"plan_code"`
+	PriceMwk            string        `json:"price_mwk"`
+	PlanMaxUsers        uint32        `json:"plan_max_users"`
+	PlanMaxProjects     uint32        `json:"plan_max_projects"`
 }
 
 func (q *Queries) ListAllSubscriptions(ctx context.Context, arg ListAllSubscriptionsParams) ([]ListAllSubscriptionsRow, error) {
@@ -1262,9 +1281,13 @@ func (q *Queries) ListAllSubscriptions(ctx context.Context, arg ListAllSubscript
 			&i.CreatedAt,
 			&i.CompanyName,
 			&i.CompanyPublicID,
+			&i.MaxUsersOverride,
+			&i.MaxProjectsOverride,
 			&i.PlanName,
 			&i.PlanCode,
 			&i.PriceMwk,
+			&i.PlanMaxUsers,
+			&i.PlanMaxProjects,
 		); err != nil {
 			return nil, err
 		}
@@ -1783,6 +1806,20 @@ func (q *Queries) ListUserCompaniesPaged(ctx context.Context, arg ListUserCompan
 	return items, nil
 }
 
+const setCompanyLogo = `-- name: SetCompanyLogo :exec
+UPDATE companies SET logo_url = ? WHERE id = ?
+`
+
+type SetCompanyLogoParams struct {
+	LogoUrl sql.NullString `json:"logo_url"`
+	ID      uint64         `json:"id"`
+}
+
+func (q *Queries) SetCompanyLogo(ctx context.Context, arg SetCompanyLogoParams) error {
+	_, err := q.db.ExecContext(ctx, setCompanyLogo, arg.LogoUrl, arg.ID)
+	return err
+}
+
 const setCompanyStatus = `-- name: SetCompanyStatus :exec
 UPDATE companies SET status = ?, updated_at = NOW(6) WHERE id = ?
 `
@@ -1943,6 +1980,24 @@ func (q *Queries) UpdateCompany(ctx context.Context, arg UpdateCompanyParams) er
 	return err
 }
 
+const updateCompanyPlanLimits = `-- name: UpdateCompanyPlanLimits :exec
+UPDATE companies
+SET max_users_override = ?, max_projects_override = ?
+WHERE id = ?
+`
+
+type UpdateCompanyPlanLimitsParams struct {
+	MaxUsersOverride    sql.NullInt32 `json:"max_users_override"`
+	MaxProjectsOverride sql.NullInt32 `json:"max_projects_override"`
+	ID                  uint64        `json:"id"`
+}
+
+// Per-company cap overrides: NULL inherits the plan, 0 means unlimited.
+func (q *Queries) UpdateCompanyPlanLimits(ctx context.Context, arg UpdateCompanyPlanLimitsParams) error {
+	_, err := q.db.ExecContext(ctx, updateCompanyPlanLimits, arg.MaxUsersOverride, arg.MaxProjectsOverride, arg.ID)
+	return err
+}
+
 const updateCompanySetting = `-- name: UpdateCompanySetting :exec
 UPDATE company_settings
 SET vat_rate = COALESCE(?, vat_rate),
@@ -1972,6 +2027,24 @@ func (q *Queries) UpdateCompanySetting(ctx context.Context, arg UpdateCompanySet
 		arg.CompanyCode,
 		arg.CompanyID,
 	)
+	return err
+}
+
+const updatePlanLimits = `-- name: UpdatePlanLimits :exec
+UPDATE plans
+SET max_users = ?, max_projects = ?
+WHERE code = ?
+`
+
+type UpdatePlanLimitsParams struct {
+	MaxUsers    uint32 `json:"max_users"`
+	MaxProjects uint32 `json:"max_projects"`
+	Code        string `json:"code"`
+}
+
+// Plan capacity caps enforced at invite/project create. 0 means unlimited.
+func (q *Queries) UpdatePlanLimits(ctx context.Context, arg UpdatePlanLimitsParams) error {
+	_, err := q.db.ExecContext(ctx, updatePlanLimits, arg.MaxUsers, arg.MaxProjects, arg.Code)
 	return err
 }
 

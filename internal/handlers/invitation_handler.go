@@ -131,6 +131,12 @@ func (h *InvitationHandler) InviteUser(w http.ResponseWriter, r *http.Request) {
 	expiresAt := time.Now().UTC().Add(invitationTTL)
 
 	err = db.Transact(ctx, h.sqlDB, func(q *db.Queries) error {
+		// Every path below adds exactly one non-removed membership, so the seat
+		// check runs once up front. An invited member already occupies a seat.
+		if err := checkPlanSeatLimit(ctx, q, scope.CompanyID); err != nil {
+			return err
+		}
+
 		// The global account may already exist. If it does not, create the
 		// disabled placeholder the accept flow completes.
 		user, err := q.GetUserByEmail(ctx, email)
@@ -187,6 +193,9 @@ func (h *InvitationHandler) InviteUser(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, errAlreadyMember):
 		httpx.WriteError(w, http.StatusConflict, "that person is already a member of this company")
+		return
+	case errors.Is(err, errPlanSeatLimit):
+		httpx.WriteError(w, http.StatusConflict, "this plan's user limit is reached; remove a member or upgrade the plan")
 		return
 	case err != nil:
 		slog.ErrorContext(ctx, "invite: transaction failed", "error", err)
@@ -448,6 +457,10 @@ func (h *InvitationHandler) AcceptInvitation(w http.ResponseWriter, r *http.Requ
 			UserID:    user.ID,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
+			// No membership row yet: accepting creates one, so a seat is new.
+			if err := checkPlanSeatLimit(ctx, q, invitation.CompanyID); err != nil {
+				return err
+			}
 			memberPublicID, _ := db.NewPublicID()
 			if _, err := q.CreateCompanyMember(ctx, db.CreateCompanyMemberParams{
 				PublicID:  memberPublicID,
@@ -462,6 +475,13 @@ func (h *InvitationHandler) AcceptInvitation(w http.ResponseWriter, r *http.Requ
 		} else if err != nil {
 			return err
 		} else {
+			// An invited or suspended member already holds a seat; only a
+			// removed membership being reactivated consumes a new one.
+			if member.Status == "removed" {
+				if err := checkPlanSeatLimit(ctx, q, invitation.CompanyID); err != nil {
+					return err
+				}
+			}
 			if err := q.UpdateCompanyMemberRole(ctx, db.UpdateCompanyMemberRoleParams{
 				RoleID: invitation.RoleID, CompanyID: invitation.CompanyID, ID: member.ID,
 			}); err != nil {
@@ -499,6 +519,10 @@ func (h *InvitationHandler) AcceptInvitation(w http.ResponseWriter, r *http.Requ
 			Metadata:       metadata,
 		})
 	})
+	if errors.Is(err, errPlanSeatLimit) {
+		httpx.WriteError(w, http.StatusConflict, "this plan's user limit is reached; ask an administrator to free a seat or upgrade the plan")
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "accept invitation: transaction failed", "error", err)
 		httpx.WriteInternalError(w)

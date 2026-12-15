@@ -3,9 +3,11 @@ package handlers
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -252,6 +254,9 @@ type SubscriptionView struct {
 	PaymentTermMonths  any      `json:"payment_term_months"`
 	DaysUntilExpiry    any      `json:"days_until_expiry"`
 	CancelledAt        any      `json:"cancelled_at"`
+	UserLimitOverride  any      `json:"user_limit_override"`
+	ProjectLimitOverride any    `json:"project_limit_override"`
+	ProjectCount        int64   `json:"project_count"`
 	Plan               PlanView `json:"plan"`
 }
 
@@ -515,6 +520,13 @@ func (h *CompanyHandler) RegisterCompany(w http.ResponseWriter, r *http.Request)
 		// company roles by code — before step 5 exists, every lookup would
 		// return no rows and the rules would be silently skipped.
 		if err := seedProjectCatalogue(ctx, q, uint64(companyID)); err != nil {
+			return err
+		}
+
+		// 5c. The finance catalogue: chart of accounts, default posting rules
+		// and the current fiscal year with monthly periods. Without these the
+		// posting outbox has nowhere to send the first approved document.
+		if err := seedFinanceCatalogue(ctx, q, uint64(companyID)); err != nil {
 			return err
 		}
 
@@ -991,7 +1003,14 @@ func (h *CompanyHandler) GetSubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	httpx.WriteSuccess(w, http.StatusOK, subscriptionView(subscription))
+	view := subscriptionView(subscription)
+	// Live project count for the plan-limit meter: only projects that still
+	// occupy a slot (not closed/cancelled), same rule createProject enforces.
+	if count, err := h.q.CountProjectsForPlanLimit(ctx, scope.CompanyID); err == nil {
+		view.ProjectCount = count
+	}
+
+	httpx.WriteSuccess(w, http.StatusOK, view)
 }
 
 // ListPlans returns the catalogue a company could move to. GET /v1/plans
@@ -1133,14 +1152,16 @@ func subscriptionView(s db.GetSubscriptionByCompanyRow) SubscriptionView {
 		PaymentTermMonths:  s.PaymentTermMonths.Int32,
 		DaysUntilExpiry:    daysUntilExpiry,
 		CancelledAt:        nullTimeRFC3339(s.CancelledAt),
+		UserLimitOverride:  nullInt32(s.CompanyMaxUsersOverride),
+		ProjectLimitOverride: nullInt32(s.CompanyMaxProjectsOverride),
 		Plan: PlanView{
 			PublicID:         publicID(s.PlanPublicID),
 			Code:             s.PlanCode,
 			Name:             s.PlanName,
 			PriceMWK:         s.PlanPriceMwk,
 			BillingInterval:  s.PlanBillingInterval,
-			MaxUsers:         s.PlanMaxUsers,
-			MaxProjects:      s.PlanMaxProjects,
+			MaxUsers:         effectivePlanCap(s.PlanMaxUsers, s.CompanyMaxUsersOverride),
+			MaxProjects:      effectivePlanCap(s.PlanMaxProjects, s.CompanyMaxProjectsOverride),
 			MaxStorageMb:     s.PlanMaxStorageMb,
 			MaxFileSizeMb:    s.PlanMaxFileSizeMb,
 			Features:         s.PlanFeatures,
@@ -1266,4 +1287,112 @@ func normalizeMWPhone(raw string) (string, bool) {
 
 func nullIfBlank(value string) sql.NullString {
 	return sql.NullString{String: value, Valid: value != ""}
+}
+
+// ---------------------------------------------------------------------------
+// Logo
+// ---------------------------------------------------------------------------
+
+// maxLogoBytes caps the raw upload. Base64 inflates it by a third, so the
+// stored data: URI stays under ~700 KB inside companies.logo_url (MEDIUMTEXT).
+const maxLogoBytes = 512 << 10
+
+// logoTypes are the raster formats a company logo may be. SVG is deliberately
+// absent: it is scriptable and DetectContentType does not identify it as an
+// image anyway.
+var logoTypes = map[string]bool{
+	"image/png":  true,
+	"image/jpeg": true,
+	"image/webp": true,
+	"image/gif":  true,
+}
+
+// UploadCompanyLogo stores the logo inline. POST /v1/company/logo
+// (multipart/form-data, field "file"). The bytes are identified by content,
+// not by the client's filename or declared type, and kept as a data: URI so an
+// <img> tag can render it without an authenticated fetch.
+func (h *CompanyHandler) UploadCompanyLogo(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxLogoBytes+(1<<20))
+	if err := r.ParseMultipartForm(uploadMemoryBudget); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			httpx.WriteError(w, http.StatusRequestEntityTooLarge, "the logo must be 512 KB or smaller")
+			return
+		}
+		httpx.WriteBadRequest(w, "expected multipart/form-data with a \""+uploadFormFile+"\" field")
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	upload, header, err := r.FormFile(uploadFormFile)
+	if err != nil {
+		httpx.WriteBadRequest(w, "a \""+uploadFormFile+"\" field is required")
+		return
+	}
+	defer upload.Close()
+
+	if header.Size > maxLogoBytes {
+		httpx.WriteError(w, http.StatusRequestEntityTooLarge, "the logo must be 512 KB or smaller")
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(upload, maxLogoBytes+1))
+	if err != nil || int64(len(data)) > maxLogoBytes {
+		httpx.WriteError(w, http.StatusRequestEntityTooLarge, "the logo must be 512 KB or smaller")
+		return
+	}
+
+	mimeType := http.DetectContentType(data)
+	if !logoTypes[mimeType] {
+		httpx.WriteBadRequest(w, "the logo must be a PNG, JPEG, WebP or GIF image")
+		return
+	}
+
+	logoURL := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
+	if err := h.q.SetCompanyLogo(ctx, db.SetCompanyLogoParams{
+		LogoUrl: sql.NullString{String: logoURL, Valid: true},
+		ID:      scope.CompanyID,
+	}); err != nil {
+		slog.ErrorContext(ctx, "company logo update failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+
+	company, err := h.q.GetCompanyByID(ctx, scope.CompanyID)
+	if err != nil {
+		httpx.WriteInternalError(w)
+		return
+	}
+
+	h.auditOf(r, scope, audit.ActionCompanyUpdate, "company", publicID(company.PublicID), map[string]interface{}{"logo": "uploaded"})
+	httpx.WriteSuccess(w, http.StatusOK, companyProfileView(company, scope.RoleCode))
+}
+
+// DeleteCompanyLogo removes the logo. DELETE /v1/company/logo
+func (h *CompanyHandler) DeleteCompanyLogo(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+
+	if err := h.q.SetCompanyLogo(ctx, db.SetCompanyLogoParams{ID: scope.CompanyID}); err != nil {
+		slog.ErrorContext(ctx, "company logo delete failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+
+	h.auditOf(r, scope, audit.ActionCompanyUpdate, "company", scope.CompanyPublicID.String(), map[string]interface{}{"logo": "removed"})
+	httpx.WriteSuccess(w, http.StatusOK, map[string]interface{}{"logo_url": nil})
 }

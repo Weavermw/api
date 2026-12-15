@@ -11,13 +11,23 @@ LEFT JOIN purchase_requisitions pr ON pr.company_id = sr.company_id AND pr.site_
 WHERE sr.company_id = sqlc.arg('company_id')
   AND sr.project_id = sqlc.arg('project_id')
   AND (sqlc.arg('site_id') = 0 OR sr.site_id = sqlc.arg('site_id'))
+  AND (sqlc.arg('scope_user_id') = 0 OR sr.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.project_id = sqlc.arg('scope_project_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')))
 ORDER BY sr.created_at DESC, sr.id DESC
 LIMIT ? OFFSET ?;
 
 -- name: CountSiteRequests :one
 SELECT COUNT(*) FROM site_requests
-WHERE company_id = sqlc.arg('company_id') AND project_id = sqlc.arg('project_id')
-  AND (sqlc.arg('site_id') = 0 OR site_id = sqlc.arg('site_id'));
+WHERE site_requests.company_id = sqlc.arg('company_id') AND site_requests.project_id = sqlc.arg('project_id')
+  AND (sqlc.arg('site_id') = 0 OR site_requests.site_id = sqlc.arg('site_id'))
+  AND (sqlc.arg('scope_user_id') = 0 OR site_requests.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.project_id = sqlc.arg('scope_project_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')));
 
 -- name: GetSiteRequestByPublicID :one
 SELECT * FROM site_requests
@@ -84,13 +94,23 @@ JOIN users u ON u.id = sr.submitted_by_user_id
 WHERE sr.company_id = sqlc.arg('company_id')
   AND sr.project_id = sqlc.arg('project_id')
   AND (sqlc.arg('site_id') = 0 OR sr.site_id = sqlc.arg('site_id'))
+  AND (sqlc.arg('scope_user_id') = 0 OR sr.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.project_id = sqlc.arg('scope_project_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')))
 ORDER BY sr.period_start DESC, sr.created_at DESC, sr.id DESC
 LIMIT ? OFFSET ?;
 
 -- name: CountSiteReports :one
 SELECT COUNT(*) FROM site_reports
-WHERE company_id = sqlc.arg('company_id') AND project_id = sqlc.arg('project_id')
-  AND (sqlc.arg('site_id') = 0 OR site_id = sqlc.arg('site_id'));
+WHERE site_reports.company_id = sqlc.arg('company_id') AND site_reports.project_id = sqlc.arg('project_id')
+  AND (sqlc.arg('site_id') = 0 OR site_reports.site_id = sqlc.arg('site_id'))
+  AND (sqlc.arg('scope_user_id') = 0 OR site_reports.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.project_id = sqlc.arg('scope_project_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')));
 
 -- name: GetSiteReportByPublicID :one
 SELECT * FROM site_reports
@@ -137,13 +157,23 @@ FROM site_milestones sm
 LEFT JOIN project_sites s ON s.company_id = sm.company_id AND s.id = sm.site_id
 WHERE sm.company_id = sqlc.arg('company_id') AND sm.project_id = sqlc.arg('project_id')
   AND (sqlc.arg('site_id') = 0 OR sm.site_id = sqlc.arg('site_id') OR sm.site_id IS NULL)
+  AND (sm.site_id IS NULL OR sqlc.arg('scope_user_id') = 0 OR sm.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.project_id = sqlc.arg('scope_project_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')))
 ORDER BY sm.sort_order, sm.planned_start, sm.id
 LIMIT ? OFFSET ?;
 
 -- name: CountSiteMilestones :one
 SELECT COUNT(*) FROM site_milestones
-WHERE company_id = sqlc.arg('company_id') AND project_id = sqlc.arg('project_id')
-  AND (sqlc.arg('site_id') = 0 OR site_id = sqlc.arg('site_id') OR site_id IS NULL);
+WHERE site_milestones.company_id = sqlc.arg('company_id') AND site_milestones.project_id = sqlc.arg('project_id')
+  AND (sqlc.arg('site_id') = 0 OR site_milestones.site_id = sqlc.arg('site_id') OR site_milestones.site_id IS NULL)
+  AND (site_milestones.site_id IS NULL OR sqlc.arg('scope_user_id') = 0 OR site_milestones.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.project_id = sqlc.arg('scope_project_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')));
 
 -- name: GetSiteMilestoneByPublicID :one
 SELECT * FROM site_milestones
@@ -199,9 +229,12 @@ WHERE company_id = sqlc.arg('company_id')
 
 -- name: ListSiteRecordDocuments :many
 SELECT d.public_id, d.title, d.document_number, d.status, d.confidentiality,
-       d.id AS document_id
+       d.id AS document_id, v.version_number AS current_version_number,
+       fl.original_name AS file_name
 FROM document_links dl
 JOIN documents d ON d.company_id = dl.company_id AND d.id = dl.document_id
+LEFT JOIN document_versions v ON v.company_id = d.company_id AND v.id = d.current_version_id
+LEFT JOIN files fl ON fl.company_id = v.company_id AND fl.id = v.file_id
 WHERE dl.company_id = sqlc.arg('company_id')
   AND dl.entity_type = sqlc.arg('entity_type')
   AND dl.entity_id = sqlc.arg('entity_id')
@@ -248,7 +281,7 @@ FROM site_staff_assignments ssa
 JOIN users u ON u.id = ssa.user_id
 JOIN project_sites ps ON ps.company_id = ssa.company_id AND ps.id = ssa.site_id
 WHERE ssa.company_id = sqlc.arg('company_id')
-  AND ssa.project_id = sqlc.arg('project_id')
+  AND ssa.project_id = sqlc.arg('scope_project_id')
 ORDER BY ssa.created_at DESC;
 
 -- name: GetSiteStaffByPublicID :one
@@ -273,6 +306,13 @@ JOIN project_sites ps ON ps.company_id = ssa.company_id AND ps.id = ssa.site_id
 WHERE ssa.company_id = sqlc.arg('company_id')
   AND ssa.user_id = sqlc.arg('user_id')
 ORDER BY ps.name;
+
+-- name: ListCallerAssignedSiteIDs :many
+SELECT ssa.site_id
+FROM site_staff_assignments ssa
+WHERE ssa.company_id = sqlc.arg('company_id')
+  AND ssa.project_id = sqlc.arg('scope_project_id')
+  AND ssa.user_id = sqlc.arg('user_id');
 
 -- name: GetSiteRequestByID :one
 SELECT * FROM site_requests
@@ -342,3 +382,66 @@ WHERE company_id = ? AND public_id = ?
   AND status = 'approved'
   AND request_type IN ('labour', 'access')
   AND (resolution IS NULL OR resolution = '');
+
+-- name: ListCallerAllAssignedSiteIDs :many
+SELECT ssa.site_id
+FROM site_staff_assignments ssa
+WHERE ssa.company_id = sqlc.arg('company_id')
+  AND ssa.user_id = sqlc.arg('user_id');
+
+-- Company-wide site picker for site staff: every site the caller may work on,
+-- with its project. scope_user_id = 0 means unrestricted (all company sites);
+-- otherwise only sites the user is assigned to via site_staff_assignments.
+-- name: ListCompanySites :many
+SELECT BIN_TO_UUID(ps.public_id) AS site_public_id,
+       ps.name, ps.address, ps.district, ps.latitude, ps.longitude,
+       ps.contact_name, ps.contact_phone, ps.is_default_delivery,
+       BIN_TO_UUID(p.public_id) AS project_public_id,
+       p.name AS project_name
+FROM project_sites ps
+JOIN projects p ON p.company_id = ps.company_id AND p.id = ps.project_id
+WHERE ps.company_id = sqlc.arg('company_id')
+  AND p.deleted_at IS NULL
+  AND (sqlc.arg('scope_user_id') = 0 OR ps.id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')))
+ORDER BY p.name, ps.name;
+
+-- Company-wide site reports list for the Reports module. Scoped exactly like
+-- ListCompanySites: scope_user_id = 0 sees everything, otherwise only reports
+-- from sites the caller is assigned to. Optional filters: site_id, status,
+-- period_type (empty string = no filter).
+-- name: ListCompanySiteReports :many
+SELECT sr.*, s.name AS site_name, BIN_TO_UUID(s.public_id) AS site_public_id,
+       p.name AS project_name, BIN_TO_UUID(p.public_id) AS project_public_id,
+       CONCAT(u.first_name, ' ', u.last_name) AS author_name
+FROM site_reports sr
+JOIN project_sites s ON s.company_id = sr.company_id AND s.id = sr.site_id
+JOIN projects p ON p.company_id = sr.company_id AND p.id = sr.project_id
+JOIN users u ON u.id = sr.submitted_by_user_id
+WHERE sr.company_id = sqlc.arg('company_id')
+  AND p.deleted_at IS NULL
+  AND (sqlc.arg('site_id') = 0 OR sr.site_id = sqlc.arg('site_id'))
+  AND (sqlc.arg('status') = '' OR sr.status = sqlc.arg('status'))
+  AND (sqlc.arg('period_type') = '' OR sr.period_type = sqlc.arg('period_type'))
+  AND (sqlc.arg('scope_user_id') = 0 OR sr.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')))
+ORDER BY sr.period_start DESC, sr.created_at DESC, sr.id DESC
+LIMIT ? OFFSET ?;
+
+-- name: CountCompanySiteReports :one
+SELECT COUNT(*) FROM site_reports sr
+JOIN project_sites s ON s.company_id = sr.company_id AND s.id = sr.site_id
+JOIN projects p ON p.company_id = sr.company_id AND p.id = sr.project_id
+WHERE sr.company_id = sqlc.arg('company_id')
+  AND p.deleted_at IS NULL
+  AND (sqlc.arg('site_id') = 0 OR sr.site_id = sqlc.arg('site_id'))
+  AND (sqlc.arg('status') = '' OR sr.status = sqlc.arg('status'))
+  AND (sqlc.arg('period_type') = '' OR sr.period_type = sqlc.arg('period_type'))
+  AND (sqlc.arg('scope_user_id') = 0 OR sr.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')));

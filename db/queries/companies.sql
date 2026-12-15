@@ -137,9 +137,12 @@ SELECT s.*, p.public_id AS plan_public_id, p.code AS plan_code, p.name AS plan_n
        p.max_users AS plan_max_users, p.max_projects AS plan_max_projects,
        p.max_storage_mb AS plan_max_storage_mb, p.max_file_size_mb AS plan_max_file_size_mb,
        p.features AS plan_features, p.prepaid_discounts AS plan_prepaid_discounts,
-       p.pricing_version AS plan_pricing_version
+       p.pricing_version AS plan_pricing_version,
+       c.max_users_override AS company_max_users_override,
+       c.max_projects_override AS company_max_projects_override
 FROM subscriptions s
 JOIN plans p ON p.id = s.plan_id
+JOIN companies c ON c.id = s.company_id
 WHERE s.company_id = ?;
 
 -- name: CreateSubscription :execresult
@@ -245,6 +248,21 @@ UPDATE plans
 SET price_mwk = ?, prepaid_discounts = ?, pricing_version = ?, is_active = ?
 WHERE code = ?;
 
+-- Plan capacity caps enforced at invite/project create. 0 means unlimited.
+-- name: UpdatePlanLimits :exec
+UPDATE plans
+SET max_users = ?, max_projects = ?
+WHERE code = ?;
+
+-- name: SetCompanyLogo :exec
+UPDATE companies SET logo_url = ? WHERE id = ?;
+
+-- Per-company cap overrides: NULL inherits the plan, 0 means unlimited.
+-- name: UpdateCompanyPlanLimits :exec
+UPDATE companies
+SET max_users_override = ?, max_projects_override = ?
+WHERE id = ?;
+
 -- name: CreatePlanPricingVersion :exec
 INSERT INTO plan_pricing_versions
   (plan_id, version_no, price_mwk, prepaid_discounts, effective_at, created_by)
@@ -310,7 +328,9 @@ SELECT * FROM subscription_payments WHERE public_id = ?;
 SELECT s.public_id, s.status, s.paid_until, s.trial_ends_at, s.payment_term_months,
        s.current_period_start, s.current_period_end, s.created_at,
        c.name AS company_name, c.public_id AS company_public_id,
-       p.name AS plan_name, p.code AS plan_code, p.price_mwk
+       c.max_users_override, c.max_projects_override,
+       p.name AS plan_name, p.code AS plan_code, p.price_mwk,
+       p.max_users AS plan_max_users, p.max_projects AS plan_max_projects
 FROM subscriptions s
 JOIN companies c ON c.id = s.company_id
 JOIN plans p ON p.id = s.plan_id

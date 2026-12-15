@@ -34,6 +34,11 @@ WHERE m.company_id = sqlc.arg('company_id')
   AND (sqlc.narg('direction') IS NULL OR m.direction = sqlc.narg('direction'))
   AND (sqlc.narg('from_date') IS NULL OR m.movement_date >= sqlc.narg('from_date'))
   AND (sqlc.narg('to_date') IS NULL OR m.movement_date <= sqlc.narg('to_date'))
+  AND (sqlc.arg('scope_user_id') = 0 OR m.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.project_id = sqlc.arg('scope_project_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')))
 ORDER BY m.movement_date DESC, m.created_at DESC
 LIMIT ? OFFSET ?;
 
@@ -55,5 +60,10 @@ LEFT JOIN units_of_measure u ON u.company_id = m.company_id AND u.id = ci.unit_i
 WHERE m.company_id = sqlc.arg('company_id')
   AND m.project_id = sqlc.arg('project_id')
   AND (sqlc.narg('site_id') IS NULL OR m.site_id = sqlc.narg('site_id'))
+  AND (sqlc.arg('scope_user_id') = 0 OR m.site_id IN (
+    SELECT ssa.site_id FROM site_staff_assignments ssa
+    WHERE ssa.company_id = sqlc.arg('company_id')
+      AND ssa.project_id = sqlc.arg('scope_project_id')
+      AND ssa.user_id = sqlc.arg('scope_user_id')))
 GROUP BY s.id, s.name, COALESCE(ci.name, m.item), COALESCE(u.code, m.unit)
 ORDER BY s.name, item;

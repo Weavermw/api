@@ -550,3 +550,52 @@ Message:
 		html.EscapeString(orDash(message)))
 	return subject, textBody, htmlBody
 }
+
+// ResetPasswordEmail renders the password-reset email. resetURL is the one-click
+// link that opens the reset-password screen with the token.
+func ResetPasswordEmail(firstName, companyName, resetURL string) (subject, textBody, htmlBody string) {
+	subject = "Reset your Weaver360 password"
+	greeting := "Hi"
+	if strings.TrimSpace(firstName) != "" {
+		greeting = "Hi " + strings.TrimSpace(firstName)
+	}
+	company := strings.TrimSpace(companyName)
+
+	textBody = fmt.Sprintf(`%s,
+
+We received a request to reset the password for your Weaver360 account%s.
+
+Reset your password:
+%s
+
+This link expires in 24 hours and can only be used once. If you didn't request this, you can safely ignore this email - your password stays unchanged.
+
+— The Weaver360 team`, greeting, companySuffix(company), resetURL)
+
+	htmlBody = fmt.Sprintf(`<!DOCTYPE html>
+<html><body style="margin:0;padding:0;background:#f4f6f5;font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="background:#f4f6f5;padding:32px 0;">
+    <tr><td align="center">
+      <table role="presentation" width="560" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;overflow:hidden;">
+        <tr><td style="background:#204b36;padding:24px 32px;">
+          <span style="color:#ffffff;font-size:20px;font-weight:bold;">Weaver360</span>
+        </td></tr>
+        <tr><td style="padding:32px;">
+          <h1 style="margin:0 0 8px;font-size:22px;color:#1a2b22;">Reset your password</h1>
+          <p style="margin:0 0 24px;color:#4a5a52;font-size:15px;line-height:1.6;">%s, we received a request to reset the password for your Weaver360 account%s.</p>
+          <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 24px;"><tr><td style="border-radius:8px;background:#204b36;">
+            <a href="%s" style="display:inline-block;padding:14px 32px;color:#ffffff;font-size:15px;font-weight:bold;text-decoration:none;">Reset password</a>
+          </td></tr></table>
+          <p style="margin:0 0 24px;color:#8a9a92;font-size:13px;line-height:1.6;">Button not working? Copy the reset link from this email into your browser.</p>
+          <p style="margin:0;color:#8a9a92;font-size:13px;line-height:1.6;">This link expires in 24 hours and can only be used once. If you didn't request this, you can safely ignore this email - your password stays unchanged.</p>
+        </td></tr>
+        <tr><td style="padding:20px 32px;background:#f4f6f5;color:#8a9a92;font-size:12px;">
+          &copy; Weaver360 &middot; Construction management for Malawi
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>`, html.EscapeString(greeting), html.EscapeString(companySuffix(company)), html.EscapeString(resetURL))
+
+	return subject, textBody, htmlBody
+}

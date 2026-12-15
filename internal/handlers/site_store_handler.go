@@ -110,7 +110,7 @@ func (h *ProjectsHandler) CreateSiteStoreMovement(w http.ResponseWriter, r *http
 		movementDate = parsed
 	}
 	site, ok := h.loadAttendanceSite(ctx, w, scope, project, body.SitePublicID)
-	if !ok {
+	if !ok || !h.requireSiteScope(ctx, w, scope, project, site.ID) {
 		return
 	}
 
@@ -182,9 +182,14 @@ func (h *ProjectsHandler) ListSiteStoreMovements(w http.ResponseWriter, r *http.
 		httpx.WriteBadRequest(w, "limit and offset must be positive numbers")
 		return
 	}
+	scopeUID, _, ok := h.siteScope(ctx, w, scope, project)
+	if !ok {
+		return
+	}
 	rows, err := h.q.ListSiteStoreMovements(ctx, db.ListSiteStoreMovementsParams{
 		CompanyID: scope.CompanyID, ProjectID: project.ID,
 		SiteID: siteFilter, Direction: dirFilter, FromDate: fromDate, ToDate: toDate,
+		ScopeUserID: scopeUID, ScopeProjectID: project.ID,
 		Limit: int32(page.Limit), Offset: int32(page.Offset),
 	})
 	if err != nil {
@@ -240,8 +245,13 @@ func (h *ProjectsHandler) ListSiteStoreStock(w http.ResponseWriter, r *http.Requ
 		}
 		siteFilter = sql.NullInt64{Int64: int64(site.ID), Valid: true}
 	}
+	scopeUID, _, ok := h.siteScope(ctx, w, scope, project)
+	if !ok {
+		return
+	}
 	rows, err := h.q.ListSiteStoreStock(ctx, db.ListSiteStoreStockParams{
 		CompanyID: scope.CompanyID, ProjectID: project.ID, SiteID: siteFilter,
+		ScopeUserID: scopeUID, ScopeProjectID: project.ID,
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "site store: stock query failed", "error", err)
@@ -292,6 +302,9 @@ func (h *ProjectsHandler) DeleteSiteStoreMovement(w http.ResponseWriter, r *http
 	})
 	if err != nil || movement.ProjectID != project.ID {
 		httpx.WriteNotFound(w, "movement")
+		return
+	}
+	if !h.requireSiteScope(ctx, w, scope, project, movement.SiteID) {
 		return
 	}
 	if err := h.q.DeleteSiteStoreMovement(ctx, db.DeleteSiteStoreMovementParams{
