@@ -1978,6 +1978,50 @@ type ProjectSite struct {
 	UpdatedAt         time.Time      `json:"updated_at"`
 }
 
+type ProjectTrackerTask struct {
+	ID              uint64         `json:"id"`
+	PublicID        []byte         `json:"public_id"`
+	CompanyID       uint64         `json:"company_id"`
+	ProjectID       uint64         `json:"project_id"`
+	PhaseID         sql.NullInt64  `json:"phase_id"`
+	Title           string         `json:"title"`
+	Description     sql.NullString `json:"description"`
+	AssigneeUserID  sql.NullInt64  `json:"assignee_user_id"`
+	Status          string         `json:"status"`
+	Priority        string         `json:"priority"`
+	ProgressPercent string         `json:"progress_percent"`
+	PlannedStart    sql.NullTime   `json:"planned_start"`
+	PlannedEnd      sql.NullTime   `json:"planned_end"`
+	ActualStart     sql.NullTime   `json:"actual_start"`
+	ActualEnd       sql.NullTime   `json:"actual_end"`
+	EstimatedHours  sql.NullString `json:"estimated_hours"`
+	SortOrder       int32          `json:"sort_order"`
+	CreatedByUserID uint64         `json:"created_by_user_id"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+}
+
+type ProjectTrackerTaskDependency struct {
+	ID              uint64    `json:"id"`
+	CompanyID       uint64    `json:"company_id"`
+	ProjectID       uint64    `json:"project_id"`
+	TaskID          uint64    `json:"task_id"`
+	DependsOnTaskID uint64    `json:"depends_on_task_id"`
+	CreatedByUserID uint64    `json:"created_by_user_id"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type ProjectTrackerTaskUpdate struct {
+	ID               uint64         `json:"id"`
+	CompanyID        uint64         `json:"company_id"`
+	TaskID           uint64         `json:"task_id"`
+	Status           string         `json:"status"`
+	ProgressPercent  string         `json:"progress_percent"`
+	Note             sql.NullString `json:"note"`
+	RecordedByUserID uint64         `json:"recorded_by_user_id"`
+	CreatedAt        time.Time      `json:"created_at"`
+}
+
 type PublicHoliday struct {
 	ID          uint64    `json:"id"`
 	CountryCode string    `json:"country_code"`

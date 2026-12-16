@@ -702,10 +702,11 @@ func (h *ProjectsHandler) ListRequisitions(w http.ResponseWriter, r *http.Reques
 		projectID = sql.NullInt64{Int64: int64(project.ID), Valid: true}
 	}
 	status := nullIfBlank(strings.TrimSpace(first(r.URL.Query(), "status")))
+	search := nullIfBlank(strings.TrimSpace(first(r.URL.Query(), "search")))
 	viewAll, memberUserID := h.projectScope(ctx, scope)
 
 	rows, err := h.q.ListPurchaseRequisitions(ctx, db.ListPurchaseRequisitionsParams{
-		CompanyID: scope.CompanyID, ProjectID: projectID, Status: status,
+		CompanyID: scope.CompanyID, ProjectID: projectID, Status: status, Search: search,
 		ViewAll: viewAll, MemberUserID: sql.NullInt64{Int64: int64(memberUserID), Valid: true},
 		Limit: int32(page.Limit), Offset: int32(page.Offset),
 	})
@@ -715,7 +716,7 @@ func (h *ProjectsHandler) ListRequisitions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	total, err := h.q.CountPurchaseRequisitions(ctx, db.CountPurchaseRequisitionsParams{
-		CompanyID: scope.CompanyID, ProjectID: projectID, Status: status,
+		CompanyID: scope.CompanyID, ProjectID: projectID, Status: status, Search: search,
 		ViewAll: viewAll, MemberUserID: sql.NullInt64{Int64: int64(memberUserID), Valid: true},
 	})
 	if err != nil {

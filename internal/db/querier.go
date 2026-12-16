@@ -235,6 +235,7 @@ type Querier interface {
 	CountPositionsNamedCode(ctx context.Context, arg CountPositionsNamedCodeParams) (int64, error)
 	CountPostedEntriesInPeriod(ctx context.Context, arg CountPostedEntriesInPeriodParams) (int64, error)
 	CountPostingEvents(ctx context.Context, arg CountPostingEventsParams) (int64, error)
+	CountProcurementSiteMaterialRequests(ctx context.Context, arg CountProcurementSiteMaterialRequestsParams) (int64, error)
 	CountProjects(ctx context.Context, arg CountProjectsParams) (int64, error)
 	CountProjectsForClient(ctx context.Context, arg CountProjectsForClientParams) (int64, error)
 	// The plan limit counts every project the company has ever created; only a
@@ -362,6 +363,9 @@ type Querier interface {
 	CreateProject(ctx context.Context, arg CreateProjectParams) (sql.Result, error)
 	CreateProjectPhase(ctx context.Context, arg CreateProjectPhaseParams) (sql.Result, error)
 	CreateProjectSite(ctx context.Context, arg CreateProjectSiteParams) (sql.Result, error)
+	CreateProjectTrackerTask(ctx context.Context, arg CreateProjectTrackerTaskParams) (sql.Result, error)
+	CreateProjectTrackerTaskDependency(ctx context.Context, arg CreateProjectTrackerTaskDependencyParams) error
+	CreateProjectTrackerTaskUpdate(ctx context.Context, arg CreateProjectTrackerTaskUpdateParams) error
 	// Phase 4C: purchase orders (doc 7.4).
 	CreatePurchaseOrder(ctx context.Context, arg CreatePurchaseOrderParams) (sql.Result, error)
 	CreatePurchaseOrderSnapshot(ctx context.Context, arg CreatePurchaseOrderSnapshotParams) (sql.Result, error)
@@ -478,6 +482,7 @@ type Querier interface {
 	DeleteProcurementPolicyRule(ctx context.Context, arg DeleteProcurementPolicyRuleParams) error
 	DeleteProjectPhase(ctx context.Context, arg DeleteProjectPhaseParams) error
 	DeleteProjectSite(ctx context.Context, arg DeleteProjectSiteParams) error
+	DeleteProjectTrackerTaskDependencies(ctx context.Context, arg DeleteProjectTrackerTaskDependenciesParams) error
 	DeletePurchaseOrderLines(ctx context.Context, arg DeletePurchaseOrderLinesParams) error
 	DeletePurchaseRequisitionLines(ctx context.Context, arg DeletePurchaseRequisitionLinesParams) error
 	DeleteQuotation(ctx context.Context, arg DeleteQuotationParams) error
@@ -797,6 +802,7 @@ type Querier interface {
 	GetProjectPhaseByPublicID(ctx context.Context, arg GetProjectPhaseByPublicIDParams) (ProjectPhase, error)
 	GetProjectSite(ctx context.Context, arg GetProjectSiteParams) (ProjectSite, error)
 	GetProjectSiteByPublicID(ctx context.Context, arg GetProjectSiteByPublicIDParams) (ProjectSite, error)
+	GetProjectTrackerTaskByPublicID(ctx context.Context, arg GetProjectTrackerTaskByPublicIDParams) (ProjectTrackerTask, error)
 	GetPurchaseOrder(ctx context.Context, arg GetPurchaseOrderParams) (PurchaseOrder, error)
 	GetPurchaseOrderByPublicID(ctx context.Context, arg GetPurchaseOrderByPublicIDParams) (PurchaseOrder, error)
 	GetPurchaseOrderDetail(ctx context.Context, arg GetPurchaseOrderDetailParams) (GetPurchaseOrderDetailRow, error)
@@ -1293,6 +1299,9 @@ type Querier interface {
 	// Probation ending is the same question asked of a different date column.
 	ListProbationsEndingBefore(ctx context.Context, arg ListProbationsEndingBeforeParams) ([]ListProbationsEndingBeforeRow, error)
 	ListProcurementPolicyRules(ctx context.Context, companyID uint64) ([]ProcurementPolicyRule, error)
+	// Procurement's Project Material Requests list includes material-type requests
+	// raised from Site Management, scoped to the caller's accessible projects.
+	ListProcurementSiteMaterialRequests(ctx context.Context, arg ListProcurementSiteMaterialRequestsParams) ([]ListProcurementSiteMaterialRequestsRow, error)
 	ListProjectMemberEmailsByRole(ctx context.Context, arg ListProjectMemberEmailsByRoleParams) ([]ListProjectMemberEmailsByRoleRow, error)
 	// Members
 	ListProjectMembers(ctx context.Context, arg ListProjectMembersParams) ([]ListProjectMembersRow, error)
@@ -1300,6 +1309,11 @@ type Querier interface {
 	ListProjectPhases(ctx context.Context, arg ListProjectPhasesParams) ([]ProjectPhase, error)
 	// Sites
 	ListProjectSites(ctx context.Context, arg ListProjectSitesParams) ([]ProjectSite, error)
+	ListProjectTrackerTaskDependencies(ctx context.Context, arg ListProjectTrackerTaskDependenciesParams) ([]ListProjectTrackerTaskDependenciesRow, error)
+	ListProjectTrackerTaskDependencyIDs(ctx context.Context, arg ListProjectTrackerTaskDependencyIDsParams) ([]ListProjectTrackerTaskDependencyIDsRow, error)
+	ListProjectTrackerTaskUpdates(ctx context.Context, arg ListProjectTrackerTaskUpdatesParams) ([]ListProjectTrackerTaskUpdatesRow, error)
+	// Project tracker
+	ListProjectTrackerTasks(ctx context.Context, arg ListProjectTrackerTasksParams) ([]ListProjectTrackerTasksRow, error)
 	// Phase 4A: projects, sites, members, phases (doc 5.3, 11).
 	// The data-scope filter from doc 11 lives in the SQL, not in Go: a caller
 	// without projects.view_all only ever rows over projects they belong to.
@@ -1637,6 +1651,7 @@ type Querier interface {
 	TerminateEmployeeRecord(ctx context.Context, arg TerminateEmployeeRecordParams) error
 	// Sum of posted journal lines per account for a period range.
 	TrialBalance(ctx context.Context, arg TrialBalanceParams) ([]TrialBalanceRow, error)
+	UnassignProjectTrackerTasksFromPhase(ctx context.Context, arg UnassignProjectTrackerTasksFromPhaseParams) error
 	// Lines requested or ordered with no budget line, plus budget lines whose
 	// ordered quantity has already passed the budget (doc 15).
 	UnbudgetedLinesReport(ctx context.Context, arg UnbudgetedLinesReportParams) ([]UnbudgetedLinesReportRow, error)
@@ -1710,6 +1725,8 @@ type Querier interface {
 	UpdateProjectPhase(ctx context.Context, arg UpdateProjectPhaseParams) error
 	UpdateProjectSite(ctx context.Context, arg UpdateProjectSiteParams) error
 	UpdateProjectStatus(ctx context.Context, arg UpdateProjectStatusParams) error
+	UpdateProjectTrackerTask(ctx context.Context, arg UpdateProjectTrackerTaskParams) error
+	UpdateProjectTrackerTaskProgress(ctx context.Context, arg UpdateProjectTrackerTaskProgressParams) error
 	UpdatePurchaseOrderDraft(ctx context.Context, arg UpdatePurchaseOrderDraftParams) error
 	UpdatePurchaseRequisitionHeader(ctx context.Context, arg UpdatePurchaseRequisitionHeaderParams) error
 	UpdateRfqDraft(ctx context.Context, arg UpdateRfqDraftParams) error

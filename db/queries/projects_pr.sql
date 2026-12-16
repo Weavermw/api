@@ -64,6 +64,15 @@ LEFT JOIN purchase_requisition_lines l ON l.requisition_id = pr.id
 WHERE pr.company_id = sqlc.arg('company_id')
   AND (sqlc.narg('project_id') IS NULL OR pr.project_id = sqlc.narg('project_id'))
   AND (sqlc.narg('status') IS NULL OR pr.status = sqlc.narg('status'))
+  AND (sqlc.narg('search') IS NULL
+       OR pr.requisition_number LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR pr.purpose LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR p.project_number LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR p.name LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR ps.name LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR CONCAT(ul.first_name, ' ', ul.last_name) LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR sr.request_number LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR sr.title LIKE CONCAT('%', sqlc.narg('search'), '%'))
   AND (sqlc.arg('view_all') = 1 OR pr.project_id IS NULL OR EXISTS (
         SELECT 1 FROM project_members pm
         WHERE pm.company_id = pr.company_id AND pm.project_id = pr.project_id
@@ -76,9 +85,23 @@ LIMIT ? OFFSET ?;
 -- name: CountPurchaseRequisitions :one
 SELECT COUNT(*) AS total
 FROM purchase_requisitions pr
+LEFT JOIN projects p ON p.company_id = pr.company_id AND p.id = pr.project_id AND p.deleted_at IS NULL
+LEFT JOIN project_sites ps ON ps.company_id = pr.company_id
+  AND ps.project_id = pr.project_id AND ps.id = pr.site_id
+LEFT JOIN users ul ON ul.id = pr.requested_by_user_id
+LEFT JOIN site_requests sr ON sr.company_id = pr.company_id AND sr.id = pr.site_request_id
 WHERE pr.company_id = sqlc.arg('company_id')
   AND (sqlc.narg('project_id') IS NULL OR pr.project_id = sqlc.narg('project_id'))
   AND (sqlc.narg('status') IS NULL OR pr.status = sqlc.narg('status'))
+  AND (sqlc.narg('search') IS NULL
+       OR pr.requisition_number LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR pr.purpose LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR p.project_number LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR p.name LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR ps.name LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR CONCAT(ul.first_name, ' ', ul.last_name) LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR sr.request_number LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR sr.title LIKE CONCAT('%', sqlc.narg('search'), '%'))
   AND (sqlc.arg('view_all') = 1 OR pr.project_id IS NULL OR EXISTS (
         SELECT 1 FROM project_members pm
         WHERE pm.company_id = pr.company_id AND pm.project_id = pr.project_id

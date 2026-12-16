@@ -1555,11 +1555,30 @@ func (h *ProjectsHandler) DeleteProjectPhase(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := h.q.DeleteProjectPhase(ctx, db.DeleteProjectPhaseParams{
-		CompanyID: scope.CompanyID,
-		ID:        phase.ID,
+	tx, err := h.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		slog.ErrorContext(ctx, "delete phase: begin transaction failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	defer tx.Rollback()
+	qtx := h.q.WithTx(tx)
+	if err := qtx.UnassignProjectTrackerTasksFromPhase(ctx, db.UnassignProjectTrackerTasksFromPhaseParams{
+		CompanyID: scope.CompanyID, ProjectID: project.ID, PhaseID: sql.NullInt64{Int64: int64(phase.ID), Valid: true},
+	}); err != nil {
+		slog.ErrorContext(ctx, "delete phase: task unassignment failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	if err := qtx.DeleteProjectPhase(ctx, db.DeleteProjectPhaseParams{
+		CompanyID: scope.CompanyID, ID: phase.ID,
 	}); err != nil {
 		slog.ErrorContext(ctx, "delete phase: query failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		slog.ErrorContext(ctx, "delete phase: commit failed", "error", err)
 		httpx.WriteInternalError(w)
 		return
 	}

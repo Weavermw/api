@@ -41,9 +41,23 @@ func (q *Queries) AddRequisitionLineOrdered(ctx context.Context, arg AddRequisit
 const countPurchaseRequisitions = `-- name: CountPurchaseRequisitions :one
 SELECT COUNT(*) AS total
 FROM purchase_requisitions pr
+LEFT JOIN projects p ON p.company_id = pr.company_id AND p.id = pr.project_id AND p.deleted_at IS NULL
+LEFT JOIN project_sites ps ON ps.company_id = pr.company_id
+  AND ps.project_id = pr.project_id AND ps.id = pr.site_id
+LEFT JOIN users ul ON ul.id = pr.requested_by_user_id
+LEFT JOIN site_requests sr ON sr.company_id = pr.company_id AND sr.id = pr.site_request_id
 WHERE pr.company_id = ?
   AND (? IS NULL OR pr.project_id = ?)
   AND (? IS NULL OR pr.status = ?)
+  AND (? IS NULL
+       OR pr.requisition_number LIKE CONCAT('%', ?, '%')
+       OR pr.purpose LIKE CONCAT('%', ?, '%')
+       OR p.project_number LIKE CONCAT('%', ?, '%')
+       OR p.name LIKE CONCAT('%', ?, '%')
+       OR ps.name LIKE CONCAT('%', ?, '%')
+       OR CONCAT(ul.first_name, ' ', ul.last_name) LIKE CONCAT('%', ?, '%')
+       OR sr.request_number LIKE CONCAT('%', ?, '%')
+       OR sr.title LIKE CONCAT('%', ?, '%'))
   AND (? = 1 OR pr.project_id IS NULL OR EXISTS (
         SELECT 1 FROM project_members pm
         WHERE pm.company_id = pr.company_id AND pm.project_id = pr.project_id
@@ -55,6 +69,7 @@ type CountPurchaseRequisitionsParams struct {
 	CompanyID    uint64         `json:"company_id"`
 	ProjectID    sql.NullInt64  `json:"project_id"`
 	Status       sql.NullString `json:"status"`
+	Search       interface{}    `json:"search"`
 	ViewAll      interface{}    `json:"view_all"`
 	MemberUserID sql.NullInt64  `json:"member_user_id"`
 }
@@ -66,6 +81,15 @@ func (q *Queries) CountPurchaseRequisitions(ctx context.Context, arg CountPurcha
 		arg.ProjectID,
 		arg.Status,
 		arg.Status,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
 		arg.ViewAll,
 		arg.MemberUserID,
 	)
@@ -605,6 +629,15 @@ LEFT JOIN purchase_requisition_lines l ON l.requisition_id = pr.id
 WHERE pr.company_id = ?
   AND (? IS NULL OR pr.project_id = ?)
   AND (? IS NULL OR pr.status = ?)
+  AND (? IS NULL
+       OR pr.requisition_number LIKE CONCAT('%', ?, '%')
+       OR pr.purpose LIKE CONCAT('%', ?, '%')
+       OR p.project_number LIKE CONCAT('%', ?, '%')
+       OR p.name LIKE CONCAT('%', ?, '%')
+       OR ps.name LIKE CONCAT('%', ?, '%')
+       OR CONCAT(ul.first_name, ' ', ul.last_name) LIKE CONCAT('%', ?, '%')
+       OR sr.request_number LIKE CONCAT('%', ?, '%')
+       OR sr.title LIKE CONCAT('%', ?, '%'))
   AND (? = 1 OR pr.project_id IS NULL OR EXISTS (
         SELECT 1 FROM project_members pm
         WHERE pm.company_id = pr.company_id AND pm.project_id = pr.project_id
@@ -619,6 +652,7 @@ type ListPurchaseRequisitionsParams struct {
 	CompanyID    uint64         `json:"company_id"`
 	ProjectID    sql.NullInt64  `json:"project_id"`
 	Status       sql.NullString `json:"status"`
+	Search       interface{}    `json:"search"`
 	ViewAll      interface{}    `json:"view_all"`
 	MemberUserID sql.NullInt64  `json:"member_user_id"`
 	Limit        int32          `json:"limit"`
@@ -662,6 +696,15 @@ func (q *Queries) ListPurchaseRequisitions(ctx context.Context, arg ListPurchase
 		arg.ProjectID,
 		arg.Status,
 		arg.Status,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
 		arg.ViewAll,
 		arg.MemberUserID,
 		arg.Limit,

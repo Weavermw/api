@@ -29,6 +29,61 @@ WHERE site_requests.company_id = sqlc.arg('company_id') AND site_requests.projec
       AND ssa.project_id = sqlc.arg('scope_project_id')
       AND ssa.user_id = sqlc.arg('scope_user_id')));
 
+-- Procurement's Project Material Requests list includes material-type requests
+-- raised from Site Management, scoped to the caller's accessible projects.
+-- name: ListProcurementSiteMaterialRequests :many
+SELECT sr.id, sr.public_id, sr.request_number, sr.title, sr.status, sr.priority,
+       sr.required_by, sr.created_at, p.project_number, p.name AS project_name,
+       s.name AS site_name, CONCAT(u.first_name, ' ', u.last_name) AS requested_by_name,
+       pr.public_id AS requisition_public_id,
+       COALESCE(pr.requisition_number, '') AS requisition_number,
+       (SELECT COUNT(*) FROM site_request_items i
+        WHERE i.company_id = sr.company_id AND i.request_id = sr.id) AS line_count
+FROM site_requests sr
+JOIN projects p ON p.company_id = sr.company_id AND p.id = sr.project_id AND p.deleted_at IS NULL
+JOIN project_sites s ON s.company_id = sr.company_id AND s.project_id = sr.project_id AND s.id = sr.site_id
+JOIN users u ON u.id = sr.requested_by_user_id
+LEFT JOIN purchase_requisitions pr ON pr.company_id = sr.company_id AND pr.site_request_id = sr.id
+WHERE sr.company_id = sqlc.arg('company_id')
+  AND sr.request_type = 'material'
+  AND (sqlc.narg('status') IS NULL OR sr.status = sqlc.narg('status'))
+  AND (sqlc.narg('search') IS NULL
+       OR sr.request_number LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR sr.title LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR p.project_number LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR p.name LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR s.name LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR CONCAT(u.first_name, ' ', u.last_name) LIKE CONCAT('%', sqlc.narg('search'), '%'))
+  AND (sqlc.arg('view_all') = 1 OR EXISTS (
+        SELECT 1 FROM project_members pm
+        WHERE pm.company_id = sr.company_id AND pm.project_id = sr.project_id
+          AND pm.user_id = sqlc.narg('member_user_id')
+          AND (pm.end_date IS NULL OR pm.end_date >= CURDATE())))
+ORDER BY sr.created_at DESC, sr.id DESC
+LIMIT ? OFFSET ?;
+
+-- name: CountProcurementSiteMaterialRequests :one
+SELECT COUNT(*)
+FROM site_requests sr
+JOIN projects p ON p.company_id = sr.company_id AND p.id = sr.project_id AND p.deleted_at IS NULL
+JOIN project_sites s ON s.company_id = sr.company_id AND s.project_id = sr.project_id AND s.id = sr.site_id
+JOIN users u ON u.id = sr.requested_by_user_id
+WHERE sr.company_id = sqlc.arg('company_id')
+  AND sr.request_type = 'material'
+  AND (sqlc.narg('status') IS NULL OR sr.status = sqlc.narg('status'))
+  AND (sqlc.narg('search') IS NULL
+       OR sr.request_number LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR sr.title LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR p.project_number LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR p.name LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR s.name LIKE CONCAT('%', sqlc.narg('search'), '%')
+       OR CONCAT(u.first_name, ' ', u.last_name) LIKE CONCAT('%', sqlc.narg('search'), '%'))
+  AND (sqlc.arg('view_all') = 1 OR EXISTS (
+        SELECT 1 FROM project_members pm
+        WHERE pm.company_id = sr.company_id AND pm.project_id = sr.project_id
+          AND pm.user_id = sqlc.narg('member_user_id')
+          AND (pm.end_date IS NULL OR pm.end_date >= CURDATE())));
+
 -- name: GetSiteRequestByPublicID :one
 SELECT * FROM site_requests
 WHERE company_id = sqlc.arg('company_id') AND public_id = sqlc.arg('public_id');

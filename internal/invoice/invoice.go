@@ -35,18 +35,17 @@ func Render(data Data) ([]byte, error) {
 	pdf.AddPage()
 
 	pdf.SetTextColor(30, 41, 59)
-	logoDrawn := false
-	if len(brand.LogoPNG) > 0 {
-		if pdf.RegisterImageOptionsReader("w360_logo",
-			gofpdf.ImageOptions{ImageType: "png"}, bytes.NewReader(brand.LogoPNG)) == nil {
-			pdf.Image("w360_logo", 18, 19, 45, 14.2, false, "", 0, "")
-			logoDrawn = true
+	if len(brand.LogoPNG) == 0 {
+		return nil, fmt.Errorf("invoice brand logo is empty")
+	}
+	if pdf.RegisterImageOptionsReader("w360_logo",
+		gofpdf.ImageOptions{ImageType: "png"}, bytes.NewReader(brand.LogoPNG)) == nil {
+		if err := pdf.Error(); err != nil {
+			return nil, fmt.Errorf("register invoice brand logo: %w", err)
 		}
+		return nil, fmt.Errorf("register invoice brand logo: image could not be decoded")
 	}
-	if !logoDrawn {
-		pdf.SetFont("Helvetica", "B", 20)
-		pdf.CellFormat(100, 12, "WEAVER360", "", 0, "L", false, 0, "")
-	}
+	pdf.Image("w360_logo", 18, 19, 45, 14.2, false, "", 0, "")
 	pdf.SetXY(120, 20)
 	pdf.SetFont("Helvetica", "B", 16)
 	pdf.CellFormat(72, 12, "INVOICE", "", 1, "R", false, 0, "")

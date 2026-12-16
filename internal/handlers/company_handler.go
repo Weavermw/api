@@ -125,16 +125,16 @@ func (h *CompanyHandler) SubmitDemoRequest(w http.ResponseWriter, r *http.Reques
 
 // demoRequestView is one row of the platform console's demo-request list.
 type demoRequestView struct {
-	ID           uint64 `json:"id"`
-	CompanyName  string `json:"company_name"`
-	ContactName  string `json:"contact_name"`
-	Email        string `json:"email"`
-	Phone        any    `json:"phone"`
-	ProjectSize  any    `json:"project_size"`
-	Message      any    `json:"message"`
-	Status       string `json:"status"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	ID          uint64 `json:"id"`
+	CompanyName string `json:"company_name"`
+	ContactName string `json:"contact_name"`
+	Email       string `json:"email"`
+	Phone       any    `json:"phone"`
+	ProjectSize any    `json:"project_size"`
+	Message     any    `json:"message"`
+	Status      string `json:"status"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
 func demoRequestViewOf(r db.DemoRequest) demoRequestView {
@@ -244,20 +244,20 @@ type SettingsView struct {
 
 // SubscriptionView is the plan the company is on.
 type SubscriptionView struct {
-	PublicID           string   `json:"public_id"`
-	Status             string   `json:"status"`
-	EffectiveStatus    string   `json:"effective_status"`
-	TrialEndsAt        any      `json:"trial_ends_at"`
-	CurrentPeriodStart any      `json:"current_period_start"`
-	CurrentPeriodEnd   any      `json:"current_period_end"`
-	PaidUntil          any      `json:"paid_until"`
-	PaymentTermMonths  any      `json:"payment_term_months"`
-	DaysUntilExpiry    any      `json:"days_until_expiry"`
-	CancelledAt        any      `json:"cancelled_at"`
-	UserLimitOverride  any      `json:"user_limit_override"`
-	ProjectLimitOverride any    `json:"project_limit_override"`
-	ProjectCount        int64   `json:"project_count"`
-	Plan               PlanView `json:"plan"`
+	PublicID             string   `json:"public_id"`
+	Status               string   `json:"status"`
+	EffectiveStatus      string   `json:"effective_status"`
+	TrialEndsAt          any      `json:"trial_ends_at"`
+	CurrentPeriodStart   any      `json:"current_period_start"`
+	CurrentPeriodEnd     any      `json:"current_period_end"`
+	PaidUntil            any      `json:"paid_until"`
+	PaymentTermMonths    any      `json:"payment_term_months"`
+	DaysUntilExpiry      any      `json:"days_until_expiry"`
+	CancelledAt          any      `json:"cancelled_at"`
+	UserLimitOverride    any      `json:"user_limit_override"`
+	ProjectLimitOverride any      `json:"project_limit_override"`
+	ProjectCount         int64    `json:"project_count"`
+	Plan                 PlanView `json:"plan"`
 }
 
 // PlanView is a catalogue entry from the plans table.
@@ -626,7 +626,6 @@ func (h *CompanyHandler) RegisterCompany(w http.ResponseWriter, r *http.Request)
 		httpx.WriteInternalError(w)
 		return
 	}
-
 	permissions, err := h.q.ListMemberPermissionCodes(ctx, db.ListMemberPermissionCodesParams{
 		UserID:    newUser.ID,
 		CompanyID: company.ID,
@@ -638,6 +637,7 @@ func (h *CompanyHandler) RegisterCompany(w http.ResponseWriter, r *http.Request)
 	}
 
 	h.rbac.InvalidateUser(uuid.Must(uuid.FromBytes(newUser.PublicID)))
+	setBrowserRefreshCookie(w, r, &tokens)
 
 	body := map[string]interface{}{
 		"session":     tokens,
@@ -646,10 +646,6 @@ func (h *CompanyHandler) RegisterCompany(w http.ResponseWriter, r *http.Request)
 		"role":        map[string]string{"code": ownerRole.Code, "name": ownerRole.Name},
 		"permissions": permissions,
 	}
-	if exposeAuthTokens() {
-		body["email_verification_token"] = verifyTok
-	}
-
 	slog.InfoContext(ctx, "company registered", "email", email, "company", company.Name, "new_user", createdUser, "ip", clientIP(r))
 
 	// Verification mail goes out after the response is decided: SMTP latency
@@ -1142,17 +1138,17 @@ func subscriptionView(s db.GetSubscriptionByCompanyRow) SubscriptionView {
 		daysUntilExpiry = days
 	}
 	return SubscriptionView{
-		PublicID:           publicID(s.PublicID),
-		Status:             s.Status,
-		EffectiveStatus:    effective,
-		TrialEndsAt:        nullTimeRFC3339(s.TrialEndsAt),
-		CurrentPeriodStart: nullTimeRFC3339(s.CurrentPeriodStart),
-		CurrentPeriodEnd:   nullTimeRFC3339(s.CurrentPeriodEnd),
-		PaidUntil:          nullTimeRFC3339(s.PaidUntil),
-		PaymentTermMonths:  s.PaymentTermMonths.Int32,
-		DaysUntilExpiry:    daysUntilExpiry,
-		CancelledAt:        nullTimeRFC3339(s.CancelledAt),
-		UserLimitOverride:  nullInt32(s.CompanyMaxUsersOverride),
+		PublicID:             publicID(s.PublicID),
+		Status:               s.Status,
+		EffectiveStatus:      effective,
+		TrialEndsAt:          nullTimeRFC3339(s.TrialEndsAt),
+		CurrentPeriodStart:   nullTimeRFC3339(s.CurrentPeriodStart),
+		CurrentPeriodEnd:     nullTimeRFC3339(s.CurrentPeriodEnd),
+		PaidUntil:            nullTimeRFC3339(s.PaidUntil),
+		PaymentTermMonths:    s.PaymentTermMonths.Int32,
+		DaysUntilExpiry:      daysUntilExpiry,
+		CancelledAt:          nullTimeRFC3339(s.CancelledAt),
+		UserLimitOverride:    nullInt32(s.CompanyMaxUsersOverride),
 		ProjectLimitOverride: nullInt32(s.CompanyMaxProjectsOverride),
 		Plan: PlanView{
 			PublicID:         publicID(s.PlanPublicID),

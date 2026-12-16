@@ -124,22 +124,31 @@ func (h *store) resolveScope(w http.ResponseWriter, r *http.Request) (Scope, boo
 		return Scope{}, false
 	}
 
-	// Subscription gate: reads always pass so billing pages stay reachable, but
-	// writes stop once the trial/paid period has run out. Billing and auth paths
-	// are exempt so an expired company can still pay and sign in.
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
-		path := r.URL.Path
-		if !strings.HasPrefix(path, "/v1/subscription") && !strings.HasPrefix(path, "/v1/auth") {
-			if sub, err := h.q.GetSubscriptionByCompany(ctx, scope.CompanyID); err == nil {
-				if !subscriptionWriteAllowed(sub, time.Now().UTC()) {
-					httpx.WriteError(w, http.StatusPaymentRequired, "subscription_inactive")
-					return Scope{}, false
-				}
+	// Reads, billing/auth/admin paths, and company-profile updates needed during
+	// checkout remain available after expiry. Other writes require an active
+	// subscription.
+	if !subscriptionGateExempt(r.Method, r.URL.Path) {
+		if sub, err := h.q.GetSubscriptionByCompany(ctx, scope.CompanyID); err == nil {
+			if !subscriptionWriteAllowed(sub, time.Now().UTC()) {
+				httpx.WriteError(w, http.StatusPaymentRequired, "subscription_inactive")
+				return Scope{}, false
 			}
 		}
 	}
 
 	return scope, true
+}
+
+func subscriptionGateExempt(method, path string) bool {
+	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
+		return true
+	}
+	if strings.HasPrefix(path, "/v1/subscription") ||
+		strings.HasPrefix(path, "/v1/auth") ||
+		strings.HasPrefix(path, "/v1/admin/") {
+		return true
+	}
+	return method == http.MethodPatch && path == "/v1/company"
 }
 
 // scopeFor is resolveScope without the HTTP side effects, for callers that must

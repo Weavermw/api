@@ -57,6 +57,23 @@ type siteRequestView struct {
 	PRPublicID      any                   `json:"pr_public_id"`
 }
 
+type procurementSiteMaterialRequestView struct {
+	PublicID            string `json:"public_id"`
+	RequestNumber       string `json:"request_number"`
+	ProjectNumber       string `json:"project_number"`
+	ProjectName         string `json:"project_name"`
+	SiteName            string `json:"site_name"`
+	Title               string `json:"title"`
+	RequestedByName     string `json:"requested_by_name"`
+	RequisitionPublicID string `json:"requisition_public_id"`
+	RequisitionNumber   string `json:"requisition_number"`
+	Status              string `json:"status"`
+	Priority            string `json:"priority"`
+	RequiredDate        any    `json:"required_date"`
+	LineCount           int64  `json:"line_count"`
+	CreatedAt           string `json:"created_at"`
+}
+
 type siteRequestItemView struct {
 	ItemNumber  int32  `json:"item_number"`
 	Description string `json:"description"`
@@ -368,6 +385,63 @@ func (h *ProjectsHandler) ListSiteRequests(w http.ResponseWriter, r *http.Reques
 		out = append(out, view)
 	}
 	httpx.WriteList(w, http.StatusOK, map[string]any{"requests": out},
+		httpx.NewPagination(page.Limit, page.Offset, total))
+}
+
+// ListProcurementSiteMaterialRequests includes material-type Site Management
+// requests in Procurement's Project Material Requests list.
+func (h *ProjectsHandler) ListProcurementSiteMaterialRequests(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope, ok := h.resolveScope(w, r)
+	if !ok {
+		return
+	}
+	page, err := httpx.ParsePagination(r)
+	if err != nil {
+		httpx.WriteBadRequest(w, "limit and offset must be positive numbers")
+		return
+	}
+
+	status := nullIfBlank(strings.TrimSpace(r.URL.Query().Get("status")))
+	search := nullIfBlank(strings.TrimSpace(r.URL.Query().Get("search")))
+	viewAll, memberUserID := h.projectScope(ctx, scope)
+	params := db.ListProcurementSiteMaterialRequestsParams{
+		CompanyID: scope.CompanyID, Status: status, Search: search,
+		ViewAll: viewAll, MemberUserID: sql.NullInt64{Int64: int64(memberUserID), Valid: true},
+		Limit: int32(page.Limit), Offset: int32(page.Offset),
+	}
+	rows, err := h.q.ListProcurementSiteMaterialRequests(ctx, params)
+	if err != nil {
+		slog.ErrorContext(ctx, "list procurement site material requests: query failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+	total, err := h.q.CountProcurementSiteMaterialRequests(ctx, db.CountProcurementSiteMaterialRequestsParams{
+		CompanyID: scope.CompanyID, Status: status, Search: search,
+		ViewAll: viewAll, MemberUserID: sql.NullInt64{Int64: int64(memberUserID), Valid: true},
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "list procurement site material requests: count failed", "error", err)
+		httpx.WriteInternalError(w)
+		return
+	}
+
+	views := make([]procurementSiteMaterialRequestView, 0, len(rows))
+	for _, row := range rows {
+		requisitionPublicID := ""
+		if row.RequisitionPublicID.Valid {
+			requisitionPublicID = publicID([]byte(row.RequisitionPublicID.String))
+		}
+		views = append(views, procurementSiteMaterialRequestView{
+			PublicID: publicID(row.PublicID), RequestNumber: row.RequestNumber,
+			ProjectNumber: row.ProjectNumber, ProjectName: row.ProjectName,
+			SiteName: row.SiteName, Title: row.Title, RequestedByName: row.RequestedByName,
+			RequisitionPublicID: requisitionPublicID, RequisitionNumber: row.RequisitionNumber,
+			Status: row.Status, Priority: row.Priority, RequiredDate: nullDate(row.RequiredBy),
+			LineCount: row.LineCount, CreatedAt: timeRFC3339(row.CreatedAt),
+		})
+	}
+	httpx.WriteList(w, http.StatusOK, map[string]any{"requests": views},
 		httpx.NewPagination(page.Limit, page.Offset, total))
 }
 

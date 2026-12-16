@@ -235,7 +235,8 @@ func (h *InvitationHandler) InviteUser(w http.ResponseWriter, r *http.Request) {
 	if acceptBase == "" {
 		acceptBase = "http://localhost:5173"
 	}
-	acceptURL := acceptBase + "/accept-invitation?token=" + token
+	// Hash route: works on refresh regardless of the host's SPA fallback.
+	acceptURL := acceptBase + "/#invite?token=" + token
 	go sendInvitationEmail(context.Background(), h.mailer, email, strings.TrimSpace(req.FirstName), companyName, inviterName, role.Name, acceptURL, int(invitationTTL.Hours()/24))
 
 	body := map[string]interface{}{
@@ -543,7 +544,6 @@ func (h *InvitationHandler) AcceptInvitation(w http.ResponseWriter, r *http.Requ
 		httpx.WriteInternalError(w)
 		return
 	}
-
 	permissions, err := h.q.ListMemberPermissionCodes(ctx, db.ListMemberPermissionCodesParams{
 		UserID:    acceptedUser.ID,
 		CompanyID: company.ID,
@@ -560,6 +560,7 @@ func (h *InvitationHandler) AcceptInvitation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	setBrowserRefreshCookie(w, r, &tokens)
 	httpx.WriteSuccess(w, http.StatusOK, LoginResponse{
 		SessionTokens: tokens,
 		User:          userView(acceptedUser),

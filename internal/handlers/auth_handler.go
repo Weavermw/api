@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -79,9 +81,69 @@ type LoginRoleView struct {
 // SessionTokens is the credential pair returned to the desktop app.
 type SessionTokens struct {
 	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
 	ExpiresIn    int64  `json:"expires_in"`
 	SessionID    string `json:"session_id"`
+}
+
+const refreshCookieName = "w360_refresh_token"
+
+func setBrowserRefreshCookie(w http.ResponseWriter, r *http.Request, tokens *SessionTokens) {
+	if !browserRefreshCookieRequest(r) {
+		return
+	}
+	setRefreshCookie(w, r, tokens.RefreshToken)
+	tokens.RefreshToken = ""
+}
+
+func browserRefreshCookieRequest(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	parsed, err := url.Parse(origin)
+	return err != nil || !strings.EqualFold(parsed.Hostname(), "wails.localhost")
+}
+
+func setRefreshCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     refreshCookieName,
+		Value:    token,
+		Path:     "/v1/auth",
+		HttpOnly: true,
+		Secure:   secureCookieRequest(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(refreshValidFor.Seconds()),
+	})
+}
+
+func clearRefreshCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     refreshCookieName,
+		Value:    "",
+		Path:     "/v1/auth",
+		HttpOnly: true,
+		Secure:   secureCookieRequest(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+}
+
+func secureCookieRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	host := r.Host
+	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+		host = parsedHost
+	}
+	if strings.EqualFold(host, "localhost") {
+		return false
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil && ip.IsLoopback() {
+		return false
+	}
+	return true
 }
 
 // LoginResponse also carries the companies the user can switch between.
@@ -202,6 +264,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		UserAgent: r.UserAgent(),
 	}, map[string]interface{}{"session_id": tokens.SessionID})
 
+	setBrowserRefreshCookie(w, r, &tokens)
 	httpx.WriteSuccess(w, http.StatusOK, LoginResponse{
 		SessionTokens: tokens,
 		User:          userView(user),
@@ -306,6 +369,13 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
+	refreshCookieUsed := false
+	if req.RefreshToken == "" {
+		if cookie, err := r.Cookie(refreshCookieName); err == nil {
+			req.RefreshToken = cookie.Value
+			refreshCookieUsed = true
+		}
+	}
 	if req.RefreshToken == "" {
 		httpx.WriteBadRequest(w, "refresh_token is required")
 		return
@@ -313,6 +383,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	session, err := h.q.GetAnySessionByRefreshTokenHash(ctx, hashToken(req.RefreshToken))
 	if errors.Is(err, sql.ErrNoRows) {
+		clearRefreshCookie(w, r)
 		httpx.WriteError(w, http.StatusUnauthorized, "invalid refresh token")
 		return
 	}
@@ -323,6 +394,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if session.RevokedAt.Valid {
+		clearRefreshCookie(w, r)
 		_ = h.q.RevokeSessionFamily(ctx, session.FamilyID)
 		slog.WarnContext(ctx, "refresh: reused a revoked token, family revoked", "family", db.UUIDString(session.FamilyID))
 		httpx.WriteError(w, http.StatusUnauthorized, "invalid refresh token")
@@ -330,6 +402,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if time.Now().After(session.ExpiresAt) {
+		clearRefreshCookie(w, r)
 		httpx.WriteError(w, http.StatusUnauthorized, "refresh token expired")
 		return
 	}
@@ -377,18 +450,24 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httpx.WriteSuccess(w, http.StatusOK, map[string]interface{}{
-		"access_token":  accessToken,
-		"refresh_token": newRefreshToken,
-		"expires_in":    int64(h.accessTTL().Seconds()),
-		"session_id":    sessionPublicID.String(),
-		"company":       companyView(db.ListUserCompaniesRow{ID: company.ID, PublicID: company.PublicID, Name: company.Name, Slug: company.Slug, Status: company.Status}),
-	})
+	response := map[string]interface{}{
+		"access_token": accessToken,
+		"expires_in":   int64(h.accessTTL().Seconds()),
+		"session_id":   sessionPublicID.String(),
+		"company":      companyView(db.ListUserCompaniesRow{ID: company.ID, PublicID: company.PublicID, Name: company.Name, Slug: company.Slug, Status: company.Status}),
+	}
+	if refreshCookieUsed || browserRefreshCookieRequest(r) {
+		setRefreshCookie(w, r, newRefreshToken)
+	} else {
+		response["refresh_token"] = newRefreshToken
+	}
+	httpx.WriteSuccess(w, http.StatusOK, response)
 }
 
 // Logout revokes the session the access token belongs to.
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	clearRefreshCookie(w, r)
 
 	sessionID, ok := auth.GetSessionID(ctx)
 	if !ok {
@@ -495,7 +574,6 @@ func (h *AuthHandler) SwitchCompany(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInternalError(w)
 		return
 	}
-
 	permissions, err := h.q.ListMemberPermissionCodes(ctx, db.ListMemberPermissionCodesParams{
 		UserID:    user.ID,
 		CompanyID: company.ID,
@@ -508,6 +586,7 @@ func (h *AuthHandler) SwitchCompany(w http.ResponseWriter, r *http.Request) {
 	h.rbac.InvalidateUser(userPublicID)
 	h.auditOf(r, Scope{CompanyID: company.ID, UserID: user.ID}, "company.switched", "company", db.UUIDString(company.PublicID), nil)
 
+	setBrowserRefreshCookie(w, r, &tokens)
 	httpx.WriteSuccess(w, http.StatusOK, map[string]interface{}{
 		"session": tokens,
 		"company": companyView(db.ListUserCompaniesRow{
@@ -634,14 +713,7 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	// company name is attached to the email.
 	go sendPasswordResetEmail(context.Background(), h.mailer, user.Email, user.FirstName, "", raw)
 
-	body := map[string]interface{}{"message": "if that address exists, a reset link has been sent"}
-	// No mail service exists yet in Phase 1. Out of an abundance of caution the
-	// token is only ever returned when the operator explicitly asks for it.
-	if exposeAuthTokens() {
-		body["reset_token"] = raw
-		body["expires_at"] = time.Now().Add(resetTokenTTL).UTC().Format(time.RFC3339)
-	}
-	httpx.WriteSuccess(w, http.StatusAccepted, body)
+	httpx.WriteSuccess(w, http.StatusAccepted, map[string]interface{}{"message": "if that address exists, a reset link has been sent"})
 }
 
 // ResetPassword consumes a reset token, sets the new password and signs the
@@ -846,13 +918,6 @@ func (h *AuthHandler) ResendVerification(w http.ResponseWriter, r *http.Request)
 // token's real lifetime.
 func (h *store) accessTTL() time.Duration {
 	return h.jwt.AccessTTL()
-}
-
-// exposeAuthTokens reports whether reset/verification tokens may be returned in
-// API responses. There is no mail service in Phase 1 yet, so this is the only
-// way to complete the flow locally - and it must never be enabled in production.
-func exposeAuthTokens() bool {
-	return strings.EqualFold(os.Getenv("EXPOSE_AUTH_TOKENS"), "true")
 }
 
 func userView(u db.User) UserView {

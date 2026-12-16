@@ -30,4 +30,7 @@ func TestRenderCreatesPDF(t *testing.T) {
 	if !bytes.HasPrefix(output, []byte("%PDF-")) {
 		t.Fatalf("Render() output does not start with a PDF header: %q", output[:min(len(output), 8)])
 	}
+	if !bytes.Contains(output, []byte("/Subtype /Image")) {
+		t.Fatal("Render() output does not contain the embedded brand logo")
+	}
 }

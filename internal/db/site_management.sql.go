@@ -68,6 +68,57 @@ func (q *Queries) CountHRRoutedSiteRequests(ctx context.Context, companyID uint6
 	return count, err
 }
 
+const countProcurementSiteMaterialRequests = `-- name: CountProcurementSiteMaterialRequests :one
+SELECT COUNT(*)
+FROM site_requests sr
+JOIN projects p ON p.company_id = sr.company_id AND p.id = sr.project_id AND p.deleted_at IS NULL
+JOIN project_sites s ON s.company_id = sr.company_id AND s.project_id = sr.project_id AND s.id = sr.site_id
+JOIN users u ON u.id = sr.requested_by_user_id
+WHERE sr.company_id = ?
+  AND sr.request_type = 'material'
+  AND (? IS NULL OR sr.status = ?)
+  AND (? IS NULL
+       OR sr.request_number LIKE CONCAT('%', ?, '%')
+       OR sr.title LIKE CONCAT('%', ?, '%')
+       OR p.project_number LIKE CONCAT('%', ?, '%')
+       OR p.name LIKE CONCAT('%', ?, '%')
+       OR s.name LIKE CONCAT('%', ?, '%')
+       OR CONCAT(u.first_name, ' ', u.last_name) LIKE CONCAT('%', ?, '%'))
+  AND (? = 1 OR EXISTS (
+        SELECT 1 FROM project_members pm
+        WHERE pm.company_id = sr.company_id AND pm.project_id = sr.project_id
+          AND pm.user_id = ?
+          AND (pm.end_date IS NULL OR pm.end_date >= CURDATE())))
+`
+
+type CountProcurementSiteMaterialRequestsParams struct {
+	CompanyID    uint64         `json:"company_id"`
+	Status       sql.NullString `json:"status"`
+	Search       interface{}    `json:"search"`
+	ViewAll      interface{}    `json:"view_all"`
+	MemberUserID sql.NullInt64  `json:"member_user_id"`
+}
+
+func (q *Queries) CountProcurementSiteMaterialRequests(ctx context.Context, arg CountProcurementSiteMaterialRequestsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countProcurementSiteMaterialRequests,
+		arg.CompanyID,
+		arg.Status,
+		arg.Status,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.ViewAll,
+		arg.MemberUserID,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSiteMilestones = `-- name: CountSiteMilestones :one
 SELECT COUNT(*) FROM site_milestones
 WHERE site_milestones.company_id = ? AND site_milestones.project_id = ?
@@ -1325,6 +1376,122 @@ func (q *Queries) ListHRRoutedSiteRequests(ctx context.Context, arg ListHRRouted
 			&i.ProjectNumber,
 			&i.ProjectName,
 			&i.RequesterName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProcurementSiteMaterialRequests = `-- name: ListProcurementSiteMaterialRequests :many
+SELECT sr.id, sr.public_id, sr.request_number, sr.title, sr.status, sr.priority,
+       sr.required_by, sr.created_at, p.project_number, p.name AS project_name,
+       s.name AS site_name, CONCAT(u.first_name, ' ', u.last_name) AS requested_by_name,
+       pr.public_id AS requisition_public_id,
+       COALESCE(pr.requisition_number, '') AS requisition_number,
+       (SELECT COUNT(*) FROM site_request_items i
+        WHERE i.company_id = sr.company_id AND i.request_id = sr.id) AS line_count
+FROM site_requests sr
+JOIN projects p ON p.company_id = sr.company_id AND p.id = sr.project_id AND p.deleted_at IS NULL
+JOIN project_sites s ON s.company_id = sr.company_id AND s.project_id = sr.project_id AND s.id = sr.site_id
+JOIN users u ON u.id = sr.requested_by_user_id
+LEFT JOIN purchase_requisitions pr ON pr.company_id = sr.company_id AND pr.site_request_id = sr.id
+WHERE sr.company_id = ?
+  AND sr.request_type = 'material'
+  AND (? IS NULL OR sr.status = ?)
+  AND (? IS NULL
+       OR sr.request_number LIKE CONCAT('%', ?, '%')
+       OR sr.title LIKE CONCAT('%', ?, '%')
+       OR p.project_number LIKE CONCAT('%', ?, '%')
+       OR p.name LIKE CONCAT('%', ?, '%')
+       OR s.name LIKE CONCAT('%', ?, '%')
+       OR CONCAT(u.first_name, ' ', u.last_name) LIKE CONCAT('%', ?, '%'))
+  AND (? = 1 OR EXISTS (
+        SELECT 1 FROM project_members pm
+        WHERE pm.company_id = sr.company_id AND pm.project_id = sr.project_id
+          AND pm.user_id = ?
+          AND (pm.end_date IS NULL OR pm.end_date >= CURDATE())))
+ORDER BY sr.created_at DESC, sr.id DESC
+LIMIT ? OFFSET ?
+`
+
+type ListProcurementSiteMaterialRequestsParams struct {
+	CompanyID    uint64         `json:"company_id"`
+	Status       sql.NullString `json:"status"`
+	Search       interface{}    `json:"search"`
+	ViewAll      interface{}    `json:"view_all"`
+	MemberUserID sql.NullInt64  `json:"member_user_id"`
+	Limit        int32          `json:"limit"`
+	Offset       int32          `json:"offset"`
+}
+
+type ListProcurementSiteMaterialRequestsRow struct {
+	ID                  uint64         `json:"id"`
+	PublicID            []byte         `json:"public_id"`
+	RequestNumber       string         `json:"request_number"`
+	Title               string         `json:"title"`
+	Status              string         `json:"status"`
+	Priority            string         `json:"priority"`
+	RequiredBy          sql.NullTime   `json:"required_by"`
+	CreatedAt           time.Time      `json:"created_at"`
+	ProjectNumber       string         `json:"project_number"`
+	ProjectName         string         `json:"project_name"`
+	SiteName            string         `json:"site_name"`
+	RequestedByName     string         `json:"requested_by_name"`
+	RequisitionPublicID sql.NullString `json:"requisition_public_id"`
+	RequisitionNumber   string         `json:"requisition_number"`
+	LineCount           int64          `json:"line_count"`
+}
+
+// Procurement's Project Material Requests list includes material-type requests
+// raised from Site Management, scoped to the caller's accessible projects.
+func (q *Queries) ListProcurementSiteMaterialRequests(ctx context.Context, arg ListProcurementSiteMaterialRequestsParams) ([]ListProcurementSiteMaterialRequestsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProcurementSiteMaterialRequests,
+		arg.CompanyID,
+		arg.Status,
+		arg.Status,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.Search,
+		arg.ViewAll,
+		arg.MemberUserID,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProcurementSiteMaterialRequestsRow{}
+	for rows.Next() {
+		var i ListProcurementSiteMaterialRequestsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.RequestNumber,
+			&i.Title,
+			&i.Status,
+			&i.Priority,
+			&i.RequiredBy,
+			&i.CreatedAt,
+			&i.ProjectNumber,
+			&i.ProjectName,
+			&i.SiteName,
+			&i.RequestedByName,
+			&i.RequisitionPublicID,
+			&i.RequisitionNumber,
+			&i.LineCount,
 		); err != nil {
 			return nil, err
 		}

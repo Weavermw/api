@@ -275,6 +275,104 @@ func (q *Queries) CreateProjectSite(ctx context.Context, arg CreateProjectSitePa
 	)
 }
 
+const createProjectTrackerTask = `-- name: CreateProjectTrackerTask :execresult
+INSERT INTO project_tracker_tasks (
+  public_id, company_id, project_id, phase_id, title, description,
+  assignee_user_id, status, priority, progress_percent, planned_start,
+  planned_end, estimated_hours, sort_order, created_by_user_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type CreateProjectTrackerTaskParams struct {
+	PublicID        []byte         `json:"public_id"`
+	CompanyID       uint64         `json:"company_id"`
+	ProjectID       uint64         `json:"project_id"`
+	PhaseID         sql.NullInt64  `json:"phase_id"`
+	Title           string         `json:"title"`
+	Description     sql.NullString `json:"description"`
+	AssigneeUserID  sql.NullInt64  `json:"assignee_user_id"`
+	Status          string         `json:"status"`
+	Priority        string         `json:"priority"`
+	ProgressPercent string         `json:"progress_percent"`
+	PlannedStart    sql.NullTime   `json:"planned_start"`
+	PlannedEnd      sql.NullTime   `json:"planned_end"`
+	EstimatedHours  sql.NullString `json:"estimated_hours"`
+	SortOrder       int32          `json:"sort_order"`
+	CreatedByUserID uint64         `json:"created_by_user_id"`
+}
+
+func (q *Queries) CreateProjectTrackerTask(ctx context.Context, arg CreateProjectTrackerTaskParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, createProjectTrackerTask,
+		arg.PublicID,
+		arg.CompanyID,
+		arg.ProjectID,
+		arg.PhaseID,
+		arg.Title,
+		arg.Description,
+		arg.AssigneeUserID,
+		arg.Status,
+		arg.Priority,
+		arg.ProgressPercent,
+		arg.PlannedStart,
+		arg.PlannedEnd,
+		arg.EstimatedHours,
+		arg.SortOrder,
+		arg.CreatedByUserID,
+	)
+}
+
+const createProjectTrackerTaskDependency = `-- name: CreateProjectTrackerTaskDependency :exec
+INSERT INTO project_tracker_task_dependencies
+  (company_id, project_id, task_id, depends_on_task_id, created_by_user_id)
+VALUES (?, ?, ?, ?, ?)
+`
+
+type CreateProjectTrackerTaskDependencyParams struct {
+	CompanyID       uint64 `json:"company_id"`
+	ProjectID       uint64 `json:"project_id"`
+	TaskID          uint64 `json:"task_id"`
+	DependsOnTaskID uint64 `json:"depends_on_task_id"`
+	CreatedByUserID uint64 `json:"created_by_user_id"`
+}
+
+func (q *Queries) CreateProjectTrackerTaskDependency(ctx context.Context, arg CreateProjectTrackerTaskDependencyParams) error {
+	_, err := q.db.ExecContext(ctx, createProjectTrackerTaskDependency,
+		arg.CompanyID,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.DependsOnTaskID,
+		arg.CreatedByUserID,
+	)
+	return err
+}
+
+const createProjectTrackerTaskUpdate = `-- name: CreateProjectTrackerTaskUpdate :exec
+INSERT INTO project_tracker_task_updates
+  (company_id, task_id, status, progress_percent, note, recorded_by_user_id)
+VALUES (?, ?, ?, ?, ?, ?)
+`
+
+type CreateProjectTrackerTaskUpdateParams struct {
+	CompanyID        uint64         `json:"company_id"`
+	TaskID           uint64         `json:"task_id"`
+	Status           string         `json:"status"`
+	ProgressPercent  string         `json:"progress_percent"`
+	Note             sql.NullString `json:"note"`
+	RecordedByUserID uint64         `json:"recorded_by_user_id"`
+}
+
+func (q *Queries) CreateProjectTrackerTaskUpdate(ctx context.Context, arg CreateProjectTrackerTaskUpdateParams) error {
+	_, err := q.db.ExecContext(ctx, createProjectTrackerTaskUpdate,
+		arg.CompanyID,
+		arg.TaskID,
+		arg.Status,
+		arg.ProgressPercent,
+		arg.Note,
+		arg.RecordedByUserID,
+	)
+	return err
+}
+
 const deleteProjectPhase = `-- name: DeleteProjectPhase :exec
 DELETE FROM project_phases
 WHERE company_id = ? AND id = ?
@@ -302,6 +400,23 @@ type DeleteProjectSiteParams struct {
 
 func (q *Queries) DeleteProjectSite(ctx context.Context, arg DeleteProjectSiteParams) error {
 	_, err := q.db.ExecContext(ctx, deleteProjectSite, arg.CompanyID, arg.ID)
+	return err
+}
+
+const deleteProjectTrackerTaskDependencies = `-- name: DeleteProjectTrackerTaskDependencies :exec
+DELETE FROM project_tracker_task_dependencies
+WHERE company_id = ? AND project_id = ?
+  AND task_id = ?
+`
+
+type DeleteProjectTrackerTaskDependenciesParams struct {
+	CompanyID uint64 `json:"company_id"`
+	ProjectID uint64 `json:"project_id"`
+	TaskID    uint64 `json:"task_id"`
+}
+
+func (q *Queries) DeleteProjectTrackerTaskDependencies(ctx context.Context, arg DeleteProjectTrackerTaskDependenciesParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProjectTrackerTaskDependencies, arg.CompanyID, arg.ProjectID, arg.TaskID)
 	return err
 }
 
@@ -738,6 +853,46 @@ func (q *Queries) GetProjectSiteByPublicID(ctx context.Context, arg GetProjectSi
 	return i, err
 }
 
+const getProjectTrackerTaskByPublicID = `-- name: GetProjectTrackerTaskByPublicID :one
+SELECT id, public_id, company_id, project_id, phase_id, title, description, assignee_user_id, status, priority, progress_percent, planned_start, planned_end, actual_start, actual_end, estimated_hours, sort_order, created_by_user_id, created_at, updated_at FROM project_tracker_tasks
+WHERE company_id = ? AND project_id = ?
+  AND public_id = ?
+`
+
+type GetProjectTrackerTaskByPublicIDParams struct {
+	CompanyID uint64 `json:"company_id"`
+	ProjectID uint64 `json:"project_id"`
+	PublicID  []byte `json:"public_id"`
+}
+
+func (q *Queries) GetProjectTrackerTaskByPublicID(ctx context.Context, arg GetProjectTrackerTaskByPublicIDParams) (ProjectTrackerTask, error) {
+	row := q.db.QueryRowContext(ctx, getProjectTrackerTaskByPublicID, arg.CompanyID, arg.ProjectID, arg.PublicID)
+	var i ProjectTrackerTask
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CompanyID,
+		&i.ProjectID,
+		&i.PhaseID,
+		&i.Title,
+		&i.Description,
+		&i.AssigneeUserID,
+		&i.Status,
+		&i.Priority,
+		&i.ProgressPercent,
+		&i.PlannedStart,
+		&i.PlannedEnd,
+		&i.ActualStart,
+		&i.ActualEnd,
+		&i.EstimatedHours,
+		&i.SortOrder,
+		&i.CreatedByUserID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const hasActiveProjectRole = `-- name: HasActiveProjectRole :one
 SELECT
   (SELECT COUNT(*) FROM project_members pm
@@ -1009,6 +1164,240 @@ func (q *Queries) ListProjectSites(ctx context.Context, arg ListProjectSitesPara
 	return items, nil
 }
 
+const listProjectTrackerTaskDependencies = `-- name: ListProjectTrackerTaskDependencies :many
+SELECT t.public_id AS task_public_id,
+       d.public_id AS depends_on_public_id,
+       d.title AS depends_on_title
+FROM project_tracker_task_dependencies dep
+JOIN project_tracker_tasks t
+  ON t.company_id = dep.company_id AND t.project_id = dep.project_id AND t.id = dep.task_id
+JOIN project_tracker_tasks d
+  ON d.company_id = dep.company_id AND d.project_id = dep.project_id AND d.id = dep.depends_on_task_id
+WHERE dep.company_id = ? AND dep.project_id = ?
+ORDER BY t.id, d.title
+`
+
+type ListProjectTrackerTaskDependenciesParams struct {
+	CompanyID uint64 `json:"company_id"`
+	ProjectID uint64 `json:"project_id"`
+}
+
+type ListProjectTrackerTaskDependenciesRow struct {
+	TaskPublicID      []byte `json:"task_public_id"`
+	DependsOnPublicID []byte `json:"depends_on_public_id"`
+	DependsOnTitle    string `json:"depends_on_title"`
+}
+
+func (q *Queries) ListProjectTrackerTaskDependencies(ctx context.Context, arg ListProjectTrackerTaskDependenciesParams) ([]ListProjectTrackerTaskDependenciesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProjectTrackerTaskDependencies, arg.CompanyID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProjectTrackerTaskDependenciesRow{}
+	for rows.Next() {
+		var i ListProjectTrackerTaskDependenciesRow
+		if err := rows.Scan(&i.TaskPublicID, &i.DependsOnPublicID, &i.DependsOnTitle); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectTrackerTaskDependencyIDs = `-- name: ListProjectTrackerTaskDependencyIDs :many
+SELECT task_id, depends_on_task_id
+FROM project_tracker_task_dependencies
+WHERE company_id = ? AND project_id = ?
+`
+
+type ListProjectTrackerTaskDependencyIDsParams struct {
+	CompanyID uint64 `json:"company_id"`
+	ProjectID uint64 `json:"project_id"`
+}
+
+type ListProjectTrackerTaskDependencyIDsRow struct {
+	TaskID          uint64 `json:"task_id"`
+	DependsOnTaskID uint64 `json:"depends_on_task_id"`
+}
+
+func (q *Queries) ListProjectTrackerTaskDependencyIDs(ctx context.Context, arg ListProjectTrackerTaskDependencyIDsParams) ([]ListProjectTrackerTaskDependencyIDsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProjectTrackerTaskDependencyIDs, arg.CompanyID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProjectTrackerTaskDependencyIDsRow{}
+	for rows.Next() {
+		var i ListProjectTrackerTaskDependencyIDsRow
+		if err := rows.Scan(&i.TaskID, &i.DependsOnTaskID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectTrackerTaskUpdates = `-- name: ListProjectTrackerTaskUpdates :many
+SELECT u.status, u.progress_percent, u.note, u.created_at,
+       COALESCE(CONCAT(actor.first_name, ' ', actor.last_name), '') AS recorded_by
+FROM project_tracker_task_updates u
+LEFT JOIN users actor ON actor.id = u.recorded_by_user_id
+WHERE u.company_id = ? AND u.task_id = ?
+ORDER BY u.created_at DESC, u.id DESC
+LIMIT 100
+`
+
+type ListProjectTrackerTaskUpdatesParams struct {
+	CompanyID uint64 `json:"company_id"`
+	TaskID    uint64 `json:"task_id"`
+}
+
+type ListProjectTrackerTaskUpdatesRow struct {
+	Status          string         `json:"status"`
+	ProgressPercent string         `json:"progress_percent"`
+	Note            sql.NullString `json:"note"`
+	CreatedAt       time.Time      `json:"created_at"`
+	RecordedBy      interface{}    `json:"recorded_by"`
+}
+
+func (q *Queries) ListProjectTrackerTaskUpdates(ctx context.Context, arg ListProjectTrackerTaskUpdatesParams) ([]ListProjectTrackerTaskUpdatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProjectTrackerTaskUpdates, arg.CompanyID, arg.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProjectTrackerTaskUpdatesRow{}
+	for rows.Next() {
+		var i ListProjectTrackerTaskUpdatesRow
+		if err := rows.Scan(
+			&i.Status,
+			&i.ProgressPercent,
+			&i.Note,
+			&i.CreatedAt,
+			&i.RecordedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectTrackerTasks = `-- name: ListProjectTrackerTasks :many
+
+SELECT t.id, t.public_id, t.company_id, t.project_id, t.phase_id, t.title, t.description, t.assignee_user_id, t.status, t.priority, t.progress_percent, t.planned_start, t.planned_end, t.actual_start, t.actual_end, t.estimated_hours, t.sort_order, t.created_by_user_id, t.created_at, t.updated_at,
+       COALESCE(BIN_TO_UUID(p.public_id), '') AS phase_public_id,
+       p.name AS phase_name,
+       COALESCE(BIN_TO_UUID(u.public_id), '') AS assignee_user_public_id,
+       COALESCE(CONCAT(u.first_name, ' ', u.last_name), '') AS assignee_name
+FROM project_tracker_tasks t
+LEFT JOIN project_phases p
+  ON p.company_id = t.company_id AND p.id = t.phase_id
+LEFT JOIN users u ON u.id = t.assignee_user_id
+WHERE t.company_id = ? AND t.project_id = ?
+ORDER BY COALESCE(p.sort_order, 2147483647), t.sort_order, t.planned_start, t.id
+`
+
+type ListProjectTrackerTasksParams struct {
+	CompanyID uint64 `json:"company_id"`
+	ProjectID uint64 `json:"project_id"`
+}
+
+type ListProjectTrackerTasksRow struct {
+	ID                   uint64         `json:"id"`
+	PublicID             []byte         `json:"public_id"`
+	CompanyID            uint64         `json:"company_id"`
+	ProjectID            uint64         `json:"project_id"`
+	PhaseID              sql.NullInt64  `json:"phase_id"`
+	Title                string         `json:"title"`
+	Description          sql.NullString `json:"description"`
+	AssigneeUserID       sql.NullInt64  `json:"assignee_user_id"`
+	Status               string         `json:"status"`
+	Priority             string         `json:"priority"`
+	ProgressPercent      string         `json:"progress_percent"`
+	PlannedStart         sql.NullTime   `json:"planned_start"`
+	PlannedEnd           sql.NullTime   `json:"planned_end"`
+	ActualStart          sql.NullTime   `json:"actual_start"`
+	ActualEnd            sql.NullTime   `json:"actual_end"`
+	EstimatedHours       sql.NullString `json:"estimated_hours"`
+	SortOrder            int32          `json:"sort_order"`
+	CreatedByUserID      uint64         `json:"created_by_user_id"`
+	CreatedAt            time.Time      `json:"created_at"`
+	UpdatedAt            time.Time      `json:"updated_at"`
+	PhasePublicID        interface{}    `json:"phase_public_id"`
+	PhaseName            sql.NullString `json:"phase_name"`
+	AssigneeUserPublicID interface{}    `json:"assignee_user_public_id"`
+	AssigneeName         interface{}    `json:"assignee_name"`
+}
+
+// Project tracker
+func (q *Queries) ListProjectTrackerTasks(ctx context.Context, arg ListProjectTrackerTasksParams) ([]ListProjectTrackerTasksRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProjectTrackerTasks, arg.CompanyID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProjectTrackerTasksRow{}
+	for rows.Next() {
+		var i ListProjectTrackerTasksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.CompanyID,
+			&i.ProjectID,
+			&i.PhaseID,
+			&i.Title,
+			&i.Description,
+			&i.AssigneeUserID,
+			&i.Status,
+			&i.Priority,
+			&i.ProgressPercent,
+			&i.PlannedStart,
+			&i.PlannedEnd,
+			&i.ActualStart,
+			&i.ActualEnd,
+			&i.EstimatedHours,
+			&i.SortOrder,
+			&i.CreatedByUserID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.PhasePublicID,
+			&i.PhaseName,
+			&i.AssigneeUserPublicID,
+			&i.AssigneeName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjects = `-- name: ListProjects :many
 
 SELECT p.id, p.public_id, p.company_id, p.project_number, p.name, p.description, p.client_id, p.contract_type, p.contract_reference, p.contract_sum, p.currency, p.start_date, p.planned_end_date, p.actual_end_date, p.defects_liability_months, p.retention_percent, p.status, p.project_manager_user_id, p.project_manager_employee_id, p.region, p.district, p.location_description, p.latitude, p.longitude, p.created_at, p.updated_at, p.deleted_at, COALESCE(BIN_TO_UUID(u.public_id), '') AS project_manager_user_public_id,
@@ -1230,6 +1619,24 @@ func (q *Queries) SoftDeleteProject(ctx context.Context, arg SoftDeleteProjectPa
 	return err
 }
 
+const unassignProjectTrackerTasksFromPhase = `-- name: UnassignProjectTrackerTasksFromPhase :exec
+UPDATE project_tracker_tasks
+SET phase_id = NULL, updated_at = NOW(6)
+WHERE company_id = ? AND project_id = ?
+  AND phase_id = ?
+`
+
+type UnassignProjectTrackerTasksFromPhaseParams struct {
+	CompanyID uint64        `json:"company_id"`
+	ProjectID uint64        `json:"project_id"`
+	PhaseID   sql.NullInt64 `json:"phase_id"`
+}
+
+func (q *Queries) UnassignProjectTrackerTasksFromPhase(ctx context.Context, arg UnassignProjectTrackerTasksFromPhaseParams) error {
+	_, err := q.db.ExecContext(ctx, unassignProjectTrackerTasksFromPhase, arg.CompanyID, arg.ProjectID, arg.PhaseID)
+	return err
+}
+
 const updateProject = `-- name: UpdateProject :exec
 UPDATE projects
 SET name = ?,
@@ -1402,5 +1809,80 @@ type UpdateProjectStatusParams struct {
 
 func (q *Queries) UpdateProjectStatus(ctx context.Context, arg UpdateProjectStatusParams) error {
 	_, err := q.db.ExecContext(ctx, updateProjectStatus, arg.Status, arg.CompanyID, arg.ID)
+	return err
+}
+
+const updateProjectTrackerTask = `-- name: UpdateProjectTrackerTask :exec
+UPDATE project_tracker_tasks
+SET phase_id = ?, title = ?, description = ?, assignee_user_id = ?,
+    priority = ?, planned_start = ?, planned_end = ?, estimated_hours = ?,
+    sort_order = ?, updated_at = NOW(6)
+WHERE company_id = ? AND project_id = ?
+  AND id = ?
+`
+
+type UpdateProjectTrackerTaskParams struct {
+	PhaseID        sql.NullInt64  `json:"phase_id"`
+	Title          string         `json:"title"`
+	Description    sql.NullString `json:"description"`
+	AssigneeUserID sql.NullInt64  `json:"assignee_user_id"`
+	Priority       string         `json:"priority"`
+	PlannedStart   sql.NullTime   `json:"planned_start"`
+	PlannedEnd     sql.NullTime   `json:"planned_end"`
+	EstimatedHours sql.NullString `json:"estimated_hours"`
+	SortOrder      int32          `json:"sort_order"`
+	CompanyID      uint64         `json:"company_id"`
+	ProjectID      uint64         `json:"project_id"`
+	ID             uint64         `json:"id"`
+}
+
+func (q *Queries) UpdateProjectTrackerTask(ctx context.Context, arg UpdateProjectTrackerTaskParams) error {
+	_, err := q.db.ExecContext(ctx, updateProjectTrackerTask,
+		arg.PhaseID,
+		arg.Title,
+		arg.Description,
+		arg.AssigneeUserID,
+		arg.Priority,
+		arg.PlannedStart,
+		arg.PlannedEnd,
+		arg.EstimatedHours,
+		arg.SortOrder,
+		arg.CompanyID,
+		arg.ProjectID,
+		arg.ID,
+	)
+	return err
+}
+
+const updateProjectTrackerTaskProgress = `-- name: UpdateProjectTrackerTaskProgress :exec
+UPDATE project_tracker_tasks
+SET status = ?, progress_percent = ?,
+    actual_start = ?,
+    actual_end = ?,
+    updated_at = NOW(6)
+WHERE company_id = ? AND project_id = ?
+  AND id = ?
+`
+
+type UpdateProjectTrackerTaskProgressParams struct {
+	Status          string       `json:"status"`
+	ProgressPercent string       `json:"progress_percent"`
+	ActualStart     sql.NullTime `json:"actual_start"`
+	ActualEnd       sql.NullTime `json:"actual_end"`
+	CompanyID       uint64       `json:"company_id"`
+	ProjectID       uint64       `json:"project_id"`
+	ID              uint64       `json:"id"`
+}
+
+func (q *Queries) UpdateProjectTrackerTaskProgress(ctx context.Context, arg UpdateProjectTrackerTaskProgressParams) error {
+	_, err := q.db.ExecContext(ctx, updateProjectTrackerTaskProgress,
+		arg.Status,
+		arg.ProgressPercent,
+		arg.ActualStart,
+		arg.ActualEnd,
+		arg.CompanyID,
+		arg.ProjectID,
+		arg.ID,
+	)
 	return err
 }

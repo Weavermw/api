@@ -274,6 +274,97 @@ WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id');
 DELETE FROM project_phases
 WHERE company_id = sqlc.arg('company_id') AND id = sqlc.arg('id');
 
+-- name: UnassignProjectTrackerTasksFromPhase :exec
+UPDATE project_tracker_tasks
+SET phase_id = NULL, updated_at = NOW(6)
+WHERE company_id = sqlc.arg('company_id') AND project_id = sqlc.arg('project_id')
+  AND phase_id = sqlc.arg('phase_id');
+
+-- Project tracker
+
+-- name: ListProjectTrackerTasks :many
+SELECT t.*,
+       COALESCE(BIN_TO_UUID(p.public_id), '') AS phase_public_id,
+       p.name AS phase_name,
+       COALESCE(BIN_TO_UUID(u.public_id), '') AS assignee_user_public_id,
+       COALESCE(CONCAT(u.first_name, ' ', u.last_name), '') AS assignee_name
+FROM project_tracker_tasks t
+LEFT JOIN project_phases p
+  ON p.company_id = t.company_id AND p.id = t.phase_id
+LEFT JOIN users u ON u.id = t.assignee_user_id
+WHERE t.company_id = sqlc.arg('company_id') AND t.project_id = sqlc.arg('project_id')
+ORDER BY COALESCE(p.sort_order, 2147483647), t.sort_order, t.planned_start, t.id;
+
+-- name: GetProjectTrackerTaskByPublicID :one
+SELECT * FROM project_tracker_tasks
+WHERE company_id = sqlc.arg('company_id') AND project_id = sqlc.arg('project_id')
+  AND public_id = sqlc.arg('public_id');
+
+-- name: CreateProjectTrackerTask :execresult
+INSERT INTO project_tracker_tasks (
+  public_id, company_id, project_id, phase_id, title, description,
+  assignee_user_id, status, priority, progress_percent, planned_start,
+  planned_end, estimated_hours, sort_order, created_by_user_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: UpdateProjectTrackerTask :exec
+UPDATE project_tracker_tasks
+SET phase_id = ?, title = ?, description = ?, assignee_user_id = ?,
+    priority = ?, planned_start = ?, planned_end = ?, estimated_hours = ?,
+    sort_order = ?, updated_at = NOW(6)
+WHERE company_id = sqlc.arg('company_id') AND project_id = sqlc.arg('project_id')
+  AND id = sqlc.arg('id');
+
+-- name: UpdateProjectTrackerTaskProgress :exec
+UPDATE project_tracker_tasks
+SET status = sqlc.arg('status'), progress_percent = sqlc.arg('progress_percent'),
+    actual_start = sqlc.narg('actual_start'),
+    actual_end = sqlc.narg('actual_end'),
+    updated_at = NOW(6)
+WHERE company_id = sqlc.arg('company_id') AND project_id = sqlc.arg('project_id')
+  AND id = sqlc.arg('id');
+
+-- name: ListProjectTrackerTaskDependencies :many
+SELECT t.public_id AS task_public_id,
+       d.public_id AS depends_on_public_id,
+       d.title AS depends_on_title
+FROM project_tracker_task_dependencies dep
+JOIN project_tracker_tasks t
+  ON t.company_id = dep.company_id AND t.project_id = dep.project_id AND t.id = dep.task_id
+JOIN project_tracker_tasks d
+  ON d.company_id = dep.company_id AND d.project_id = dep.project_id AND d.id = dep.depends_on_task_id
+WHERE dep.company_id = sqlc.arg('company_id') AND dep.project_id = sqlc.arg('project_id')
+ORDER BY t.id, d.title;
+
+-- name: ListProjectTrackerTaskDependencyIDs :many
+SELECT task_id, depends_on_task_id
+FROM project_tracker_task_dependencies
+WHERE company_id = sqlc.arg('company_id') AND project_id = sqlc.arg('project_id');
+
+-- name: DeleteProjectTrackerTaskDependencies :exec
+DELETE FROM project_tracker_task_dependencies
+WHERE company_id = sqlc.arg('company_id') AND project_id = sqlc.arg('project_id')
+  AND task_id = sqlc.arg('task_id');
+
+-- name: CreateProjectTrackerTaskDependency :exec
+INSERT INTO project_tracker_task_dependencies
+  (company_id, project_id, task_id, depends_on_task_id, created_by_user_id)
+VALUES (?, ?, ?, ?, ?);
+
+-- name: CreateProjectTrackerTaskUpdate :exec
+INSERT INTO project_tracker_task_updates
+  (company_id, task_id, status, progress_percent, note, recorded_by_user_id)
+VALUES (?, ?, ?, ?, ?, ?);
+
+-- name: ListProjectTrackerTaskUpdates :many
+SELECT u.status, u.progress_percent, u.note, u.created_at,
+       COALESCE(CONCAT(actor.first_name, ' ', actor.last_name), '') AS recorded_by
+FROM project_tracker_task_updates u
+LEFT JOIN users actor ON actor.id = u.recorded_by_user_id
+WHERE u.company_id = sqlc.arg('company_id') AND u.task_id = sqlc.arg('task_id')
+ORDER BY u.created_at DESC, u.id DESC
+LIMIT 100;
+
 -- name: GetProjectMemberByPublicID :one
 SELECT * FROM project_members
 WHERE company_id = sqlc.arg('company_id') AND public_id = sqlc.arg('public_id');

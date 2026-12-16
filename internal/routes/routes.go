@@ -470,6 +470,11 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	protect(mux, authMiddleware, permissions, "POST", "/v1/projects/{public_id}/phases", rbac.ProjectsUpdate, h.Projects.CreateProjectPhase)
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/projects/{public_id}/phases/{phase_public_id}", rbac.ProjectsUpdate, h.Projects.UpdateProjectPhase)
 	protect(mux, authMiddleware, permissions, "DELETE", "/v1/projects/{public_id}/phases/{phase_public_id}", rbac.ProjectsUpdate, h.Projects.DeleteProjectPhase)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/projects/{public_id}/tracker/tasks", rbac.ProjectsView, h.Projects.ListProjectTrackerTasks)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/projects/{public_id}/tracker/tasks", rbac.ProjectsUpdate, h.Projects.CreateProjectTrackerTask)
+	protect(mux, authMiddleware, permissions, "PATCH", "/v1/projects/{public_id}/tracker/tasks/{task_public_id}", rbac.ProjectsUpdate, h.Projects.UpdateProjectTrackerTask)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/projects/{public_id}/tracker/tasks/{task_public_id}/updates", rbac.ProjectsView, h.Projects.ListProjectTrackerTaskUpdates)
+	protect(mux, authMiddleware, permissions, "POST", "/v1/projects/{public_id}/tracker/tasks/{task_public_id}/updates", rbac.ProjectsUpdate, h.Projects.UpdateProjectTrackerTaskProgress)
 
 	// Catalog
 	protect(mux, authMiddleware, permissions, "GET", "/v1/catalog/categories", rbac.CatalogView, h.Projects.ListCatalogCategories)
@@ -518,6 +523,7 @@ func RegisterRoutes(mux *http.ServeMux, h Handlers, authMiddleware *auth.Middlew
 	// procurement.view. Awarding an RFQ and issuing a PO are guarded
 	// separately because they commit money to a supplier.
 	protect(mux, authMiddleware, permissions, "GET", "/v1/material-requests", rbac.ProcurementView, h.Projects.ListMaterialRequests)
+	protect(mux, authMiddleware, permissions, "GET", "/v1/procurement/site-material-requests", rbac.ProcurementView, h.Projects.ListProcurementSiteMaterialRequests)
 	protect(mux, authMiddleware, permissions, "POST", "/v1/material-requests", rbac.MRCreate, h.Projects.CreateMaterialRequest)
 	protect(mux, authMiddleware, permissions, "GET", "/v1/material-requests/{public_id}", rbac.ProcurementView, h.Projects.GetMaterialRequest)
 	protect(mux, authMiddleware, permissions, "PATCH", "/v1/material-requests/{public_id}", rbac.MRCreate, h.Projects.UpdateMaterialRequest)
